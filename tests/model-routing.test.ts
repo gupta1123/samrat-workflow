@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-test("document extraction uses 2.5 Flash and the separate final review uses pinned 3.8 Flash despite legacy OpenAI settings", async (t) => {
+test("extraction and separate final verification both use pinned 3.8 Flash despite legacy OpenAI settings", async (t) => {
   const settings: Record<string, string | undefined> = {
     OPENROUTER_API_KEY: "test-key-no-network",
     OPENROUTER_MODEL: undefined,
@@ -9,6 +9,7 @@ test("document extraction uses 2.5 Flash and the separate final review uses pinn
     OPENROUTER_QUALITY_MODEL: undefined,
     GEMINI_THINKING_MODEL: undefined,
     OPENROUTER_REVIEW_MODEL: undefined,
+    OPENROUTER_REVIEW_FALLBACK_MODEL: undefined,
     OPENROUTER_EXTRACTION_REVIEW_MODEL: undefined,
     OPENROUTER_DEBUG_LOG: "false",
     // Old deployment settings must not silently select the removed provider.
@@ -70,10 +71,14 @@ test("document extraction uses 2.5 Flash and the separate final review uses pinn
     }),
   ];
 
+  assert.equal(
+    provider.getExtractionReviewFallbackModel(),
+    "google/gemini-3.8-flash",
+  );
   assert.equal(requests.length, 3);
   for (const request of requests.slice(0, 2)) {
     assert.equal(request.url, "https://openrouter.ai/api/v1/chat/completions");
-    assert.equal(request.body.model, "google/gemini-2.5-flash");
+    assert.equal(request.body.model, "google/gemini-3.8-flash");
     assert.deepEqual(request.body.messages, messages);
     assert.deepEqual(request.body.response_format, { type: "json_object" });
   }

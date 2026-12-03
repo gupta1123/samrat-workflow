@@ -409,7 +409,7 @@ async function processJob(jobId: string) {
       model:
         process.env.OPENROUTER_MODEL ||
         process.env.NEXT_PUBLIC_OPENROUTER_MODEL ||
-        "google/gemini-2.5-flash",
+        "google/gemini-3.8-flash",
     });
     const extraction = await measure("extractAndCompareMs", () =>
       loadOrExtractCase({

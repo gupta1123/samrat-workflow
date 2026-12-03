@@ -3,6 +3,8 @@ import { test } from "node:test";
 import type { CaseDoc } from "../src/types/pipeline";
 
 process.env.OPENROUTER_API_KEY = "fixture-only-no-network";
+// Exercise optional alternate-model routing without relying on a retired model.
+process.env.OPENROUTER_REVIEW_FALLBACK_MODEL = "fixture/alternate-review-model";
 const documents: CaseDoc[] = [
   {
     id: "invoice",
@@ -1934,7 +1936,7 @@ test("a truncated packet response completes in review and a rerun resumes verifi
         packetCalls++;
         assert.equal(body.max_tokens, 8192);
         if (packetCalls === 2)
-          assert.equal(body.model, "google/gemini-2.5-flash");
+          assert.equal(body.model, "fixture/alternate-review-model");
         return response(packet(), failPacket ? "length" : "stop");
       }
       const context = JSON.parse(body.messages[1].content[0].text);
@@ -2056,7 +2058,7 @@ test("an incomplete source response fails over to the configured review model wi
   });
   assert.deepEqual(firstSourceModels, [
     "google/gemini-3.8-flash",
-    "google/gemini-2.5-flash",
+    "fixture/alternate-review-model",
   ]);
   assert.equal(result.review.sourceReviewCount, 2);
   assert.equal(result.review.authoritative, true);
@@ -2112,7 +2114,7 @@ test("a transient primary review response fails over without replaying the same 
   await reviewExtractedDocumentsInStages(documents, { sourcePages: pages });
   assert.deepEqual(firstSourceModels, [
     "google/gemini-3.8-flash",
-    "google/gemini-2.5-flash",
+    "fixture/alternate-review-model",
   ]);
 });
 
@@ -2163,7 +2165,7 @@ test("a primary review network failure uses the independent fallback immediately
   await reviewExtractedDocumentsInStages(documents, { sourcePages: pages });
   assert.deepEqual(firstSourceModels, [
     "google/gemini-3.8-flash",
-    "google/gemini-2.5-flash",
+    "fixture/alternate-review-model",
   ]);
 });
 

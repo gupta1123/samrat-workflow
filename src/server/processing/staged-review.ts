@@ -192,8 +192,9 @@ async function completeReviewRequest<T>(options: {
         model: fallbackActivated ? fallbackModel : undefined,
         // This staged task owns its two bounded attempts. Do not let the lower
         // level HTTP helper replay either provider invisibly; a transient or
-        // incomplete primary response must switch straight to the independent
-        // fallback, and a bad fallback must return control to the workflow.
+        // incomplete response uses the configured alternate when available,
+        // otherwise the same model gets one bounded retry. Neither path can
+        // return unverified data or silently add attempts.
         maxRetries: 0,
         timeoutMs,
         responseSchema: {
@@ -227,9 +228,11 @@ async function completeReviewRequest<T>(options: {
         maxTokens = options.maxTokens;
       } else if (outputLimited) {
         maxTokens = Math.min(32768, maxTokens * 2);
-      } else {
+      } else if (!transientResponse || attempt === 2) {
         throw error;
       }
+      // A migration may intentionally pin primary and retry to the same model.
+      // Still retry a transient failure once; a model change is not required.
       rejected = "";
       continue;
     }

@@ -5,17 +5,17 @@ const OPENROUTER_API_KEY = (process.env.OPENROUTER_API_KEY || "").trim();
 const OPENROUTER_MODEL =
   process.env.OPENROUTER_MODEL ||
   process.env.NEXT_PUBLIC_OPENROUTER_MODEL ||
-  "google/gemini-2.5-flash";
+  "google/gemini-3.8-flash";
 const OPENROUTER_QUALITY_MODEL =
   process.env.OPENROUTER_QUALITY_MODEL ||
   process.env.GEMINI_THINKING_MODEL ||
-  "google/gemini-2.5-flash";
+  "google/gemini-3.8-flash";
 const OPENROUTER_REVIEW_MODEL =
   process.env.OPENROUTER_REVIEW_MODEL ||
   process.env.OPENROUTER_EXTRACTION_REVIEW_MODEL ||
   "google/gemini-3.8-flash";
 const OPENROUTER_REVIEW_FALLBACK_MODEL =
-  process.env.OPENROUTER_REVIEW_FALLBACK_MODEL || OPENROUTER_QUALITY_MODEL;
+  process.env.OPENROUTER_REVIEW_FALLBACK_MODEL || OPENROUTER_REVIEW_MODEL;
 const OPENROUTER_REVIEW_REASONING_EFFORT =
   process.env.OPENROUTER_REVIEW_REASONING_EFFORT ||
   process.env.EXTRACTION_REVIEW_REASONING_EFFORT ||
