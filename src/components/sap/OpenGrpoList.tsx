@@ -11,7 +11,9 @@ import type {
 } from "@/lib/grpo-import";
 import {
   GrpoAnalysisStartError,
-  fetchOpenReceiptSnapshot,
+  ReceiptAccessError,
+  loadOpenReceipts,
+  type OpenReceiptSnapshot,
   importGrpoAndAnalyze,
   invalidateOpenReceiptCache,
   recycleImportedGrpo,
@@ -29,6 +31,14 @@ import { GrpoDraftBadge } from "@/components/sap/GrpoDraftBadge";
 import type { SapInspectorLine, SapInspectorRecord } from "@/lib/sap-inspector";
 
 const PAGE_SIZE = 10;
+const sapTime = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "numeric",
+  month: "short",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
 const AUTOMATIC_LABEL = {
   waiting: "Waiting for automatic analysis",
   case_exists: "Case already exists",
@@ -436,14 +446,13 @@ function SkeletonRows() {
   );
 }
 
-export function OpenGrpoList() {
+export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
   const router = useRouter();
   const [text, setText] = useState("");
   const [page, setPage] = useState(0);
-  const [refresh, setRefresh] = useState(0);
-  const [data, setData] = useState<Awaited<
-    ReturnType<typeof fetchOpenReceiptSnapshot>
-  > | null>(null);
+  const [request, setRequest] = useState({ force: false });
+  const [data, setData] = useState<OpenReceiptSnapshot | null>(null);
+  const [partial, setPartial] = useState<OpenReceiptSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadedCount, setLoadedCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -459,8 +468,7 @@ export function OpenGrpoList() {
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const refreshReceipts = () => {
-    setPage(0);
-    setRefresh((value) => value + 1);
+    setRequest({ force: true });
   };
   const deleteReceiptCase = async () => {
     if (!pendingDelete || deleting || busyEntry) return;
@@ -470,6 +478,7 @@ export function OpenGrpoList() {
     try {
       await recycleImportedGrpo(pendingDelete.entry, pendingDelete.caseId);
       invalidateOpenReceiptCache();
+      setData(null);
       setPendingDelete(null);
       setActionCase(null);
       changeTab("no");
@@ -503,6 +512,8 @@ export function OpenGrpoList() {
         error instanceof Error ? error.message : "SAP import failed.",
       );
       if (error instanceof GrpoAnalysisStartError) {
+        invalidateOpenReceiptCache();
+        setData(null);
         setActionCase(error.caseId);
         changeTab("yes");
         refreshReceipts();
@@ -518,6 +529,7 @@ export function OpenGrpoList() {
     setActionError(null);
     try {
       await enqueueCaseAnalysis(caseId, {});
+      invalidateOpenReceiptCache();
       router.replace(`/cases/${caseId}`);
     } catch (error) {
       setActionError(
@@ -528,65 +540,88 @@ export function OpenGrpoList() {
     }
   };
   useEffect(() => {
-    let active = true;
     const controller = new AbortController();
-    setData(null);
+    const { signal } = controller;
     setError(null);
     setLoading(true);
     setLoadedCount(0);
-    void (async () => {
-      try {
-        const snapshot = await fetchOpenReceiptSnapshot(
-          controller.signal,
-          (count) => {
-            if (active) setLoadedCount(count);
-          },
-          undefined,
-          (partial) => {
-            if (active) setData(partial);
-          },
-          { forceRefresh: refresh > 0 },
-        );
-        if (active) setData(snapshot);
-      } catch {
-        if (active && !controller.signal.aborted) {
+    setPartial(null);
+    const accept = (snapshot: OpenReceiptSnapshot) => {
+      if (signal.aborted) return;
+      // Another server instance may still have an older SAP snapshot.
+      setData((current) =>
+        current?.fetchedAt &&
+        snapshot.fetchedAt &&
+        Date.parse(current.fetchedAt) > Date.parse(snapshot.fetchedAt)
+          ? current
+          : snapshot,
+      );
+    };
+    void loadOpenReceipts(
+      signal,
+      request.force,
+      accept,
+      setLoadedCount,
+      setPartial,
+    )
+      .then(accept)
+      .catch((failure) => {
+        if (!signal.aborted && failure instanceof ReceiptAccessError)
           setData(null);
+        if (!signal.aborted)
           setError(
             "We couldn’t load your receipts right now. Please try again later.",
           );
+      })
+      .finally(() => {
+        if (!signal.aborted) {
+          setPartial(null);
+          setLoading(false);
         }
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [refresh]);
+      });
+    return () => controller.abort();
+  }, [request]);
 
+  // Follow the server's two-minute background updates only while viewing receipts.
+  useEffect(() => {
+    if (!visible || loading || busyEntry || pendingDelete || !data) return;
+    const update = () => {
+      if (document.visibilityState === "visible") setRequest({ force: false });
+    };
+    const timer = window.setInterval(update, 120_000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [visible, loading, busyEntry, pendingDelete, data]);
+
+  const displayed = data ?? partial;
+  const initialLoading = loading && !data;
   const search = text.trim().toLowerCase();
   const stillOpen = useMemo(
     () =>
-      data?.records.filter(
+      displayed?.records.filter(
         (record) =>
-          Boolean(data.uploads[String(record.docEntry)]) === (tab === "yes") &&
+          Boolean(displayed.uploads[String(record.docEntry)]) ===
+            (tab === "yes") &&
           record.lines.some(
             (line) => isOpen(line) || line.openQuantity === null,
           ) &&
           matchesSearch(record, search),
       ) ?? [],
-    [data, search, tab],
+    [displayed, search, tab],
   );
   const pageCount = Math.ceil(stillOpen.length / PAGE_SIZE);
-  const firstRow = page * PAGE_SIZE;
+  const currentPage = Math.min(page, Math.max(0, pageCount - 1));
+  const firstRow = currentPage * PAGE_SIZE;
   const visibleReceipts = useMemo(
     () => stillOpen.slice(firstRow, firstRow + PAGE_SIZE),
     [stillOpen, firstRow],
   );
 
   useEffect(() => {
-    if (!data || tab !== "yes" || loading) return;
+    if (!visible || !data || tab !== "yes" || loading) return;
     const caseIds = new Set(
       visibleReceipts.flatMap((receipt) => {
         const upload = data.uploads[String(receipt.docEntry)];
@@ -631,7 +666,7 @@ export function OpenGrpoList() {
       active = false;
       clearTimeout(timer);
     };
-  }, [data, tab, loading, visibleReceipts]);
+  }, [data, tab, loading, visibleReceipts, visible]);
 
   return (
     <section className="mt-6">
@@ -698,10 +733,25 @@ export function OpenGrpoList() {
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[#9a8f84]"
           />
         </label>
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 text-xs text-[#71675e]"
+        >
+          {data?.fetchedAt && (
+            <time dateTime={data.fetchedAt}>
+              Last updated {sapTime.format(new Date(data.fetchedAt))} IST
+            </time>
+          )}
+          {loading && data && (
+            <span className="font-medium text-[#6b3d20]">
+              Updating receipts…
+            </span>
+          )}
+        </div>
         <Button
           variant="outline"
           className="h-11 rounded-xl border-[#ddd4c8] bg-white px-4 text-sm"
-          disabled={loading}
+          disabled={loading || !!busyEntry}
           onClick={refreshReceipts}
         >
           {loading ? (
@@ -713,7 +763,7 @@ export function OpenGrpoList() {
         </Button>
       </div>
 
-      {loading && loadedCount > 0 ? (
+      {initialLoading && loadedCount > 0 ? (
         <p role="status" className="mt-3 text-sm text-[#81766b]">
           Loading receipts from SAP… {number.format(loadedCount)} received
         </p>
@@ -724,7 +774,11 @@ export function OpenGrpoList() {
           role="alert"
           className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"
         >
-          <span>{error}</span>
+          <span>
+            {data
+              ? "We couldn’t update your receipts. You’re seeing the last saved list."
+              : error}
+          </span>
           <Button
             variant="outline"
             className="h-9 bg-white"
@@ -738,7 +792,7 @@ export function OpenGrpoList() {
       <div className="mt-4 overflow-x-auto rounded-xl border border-[#e2dacf] bg-white">
         <table
           className="w-full min-w-[1000px] border-collapse text-sm"
-          aria-busy={loading && !visibleReceipts.length}
+          aria-busy={initialLoading && !visibleReceipts.length}
         >
           <thead>
             <tr>
@@ -753,29 +807,29 @@ export function OpenGrpoList() {
               <th className={HEAD}>Case / action</th>
             </tr>
           </thead>
-          {loading && !visibleReceipts.length ? (
+          {initialLoading && !visibleReceipts.length ? (
             <SkeletonRows />
           ) : (
             visibleReceipts.map((record) => (
               <GrpoRows
                 key={record.id}
                 record={record}
-                upload={data?.uploads[String(record.docEntry)]}
-                pdf={data?.pdfs?.[String(record.docEntry)]}
-                existingDraft={data?.drafts?.[String(record.docEntry)]}
+                upload={displayed?.uploads[String(record.docEntry)]}
+                pdf={displayed?.pdfs?.[String(record.docEntry)]}
+                existingDraft={displayed?.drafts?.[String(record.docEntry)]}
                 automaticStatus={
-                  data?.automaticStatuses?.[String(record.docEntry)]
+                  displayed?.automaticStatuses?.[String(record.docEntry)]
                 }
-                busy={busyEntry !== null}
+                busy={busyEntry !== null || loading || !!error}
                 progress={busyEntry === record.docEntry ? progress : null}
                 onImport={() => void importReceipt(String(record.docEntry))}
                 onRetry={() => {
-                  const upload = data?.uploads[String(record.docEntry)];
+                  const upload = displayed?.uploads[String(record.docEntry)];
                   if (upload)
                     void retryAnalysis(String(record.docEntry), upload.caseId);
                 }}
                 onDelete={() => {
-                  const upload = data?.uploads[String(record.docEntry)];
+                  const upload = displayed?.uploads[String(record.docEntry)];
                   if (upload)
                     setPendingDelete({
                       entry: String(record.docEntry),
@@ -789,7 +843,7 @@ export function OpenGrpoList() {
         </table>
       </div>
 
-      {data && !loading && !stillOpen.length && !error ? (
+      {data && !stillOpen.length ? (
         <p className="mt-10 text-center text-sm text-[#81766b]">
           {search
             ? "Nothing found. Try another word."
@@ -797,13 +851,13 @@ export function OpenGrpoList() {
         </p>
       ) : null}
 
-      {data && stillOpen.length > 0 ? (
+      {displayed && stillOpen.length > 0 ? (
         <footer className="mt-5 flex flex-wrap items-center justify-between gap-3 text-sm text-[#81766b]">
           <span>
             {number.format(firstRow + 1)}–
             {number.format(firstRow + visibleReceipts.length)}
             {" of "}
-            {number.format(stillOpen.length)} {loading ? "loaded " : ""}
+            {number.format(stillOpen.length)} {initialLoading ? "loaded " : ""}
             {stillOpen.length === 1 ? "receipt" : "receipts"}
           </span>
           <nav
@@ -813,8 +867,8 @@ export function OpenGrpoList() {
             <Button
               variant="outline"
               className="h-9 bg-white"
-              disabled={page === 0 || loading}
-              onClick={() => setPage((value) => value - 1)}
+              disabled={currentPage === 0 || initialLoading}
+              onClick={() => setPage(currentPage - 1)}
             >
               Previous
             </Button>
@@ -822,7 +876,7 @@ export function OpenGrpoList() {
               const visible =
                 index === 0 ||
                 index === pageCount - 1 ||
-                Math.abs(index - page) <= 2;
+                Math.abs(index - currentPage) <= 2;
               if (!visible)
                 return index === 1 || index === pageCount - 2 ? (
                   <span key={index} className="px-1">
@@ -834,10 +888,10 @@ export function OpenGrpoList() {
                   key={index}
                   variant="outline"
                   aria-label={`Page ${index + 1}`}
-                  aria-current={index === page ? "page" : undefined}
-                  disabled={loading}
+                  aria-current={index === currentPage ? "page" : undefined}
+                  disabled={initialLoading}
                   onClick={() => setPage(index)}
-                  className={`h-9 min-w-9 px-2 ${index === page ? "border-[#6b3d20] bg-[#6b3d20] text-white hover:bg-[#6b3d20] hover:text-white" : "bg-white"}`}
+                  className={`h-9 min-w-9 px-2 ${index === currentPage ? "border-[#6b3d20] bg-[#6b3d20] text-white hover:bg-[#6b3d20] hover:text-white" : "bg-white"}`}
                 >
                   {index + 1}
                 </Button>
@@ -846,8 +900,8 @@ export function OpenGrpoList() {
             <Button
               variant="outline"
               className="h-9 bg-white"
-              disabled={page + 1 >= pageCount || loading}
-              onClick={() => setPage((value) => value + 1)}
+              disabled={currentPage + 1 >= pageCount || initialLoading}
+              onClick={() => setPage(currentPage + 1)}
             >
               Next
             </Button>

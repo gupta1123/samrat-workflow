@@ -51,6 +51,7 @@ export async function GET(request: Request) {
     const automatic = productionAutomaticIntake(environment);
     const { company } = readSapServiceConnection(environment);
     const forceRefresh = params.get("refresh") === "1";
+    const warmOnly = !forceRefresh && params.get("warm") === "1";
 
     // Fast path for the full Unbilled Receipts view: serve SAP-side receipts
     // from the shared Postgres snapshot (or refresh in one single SAP session)
@@ -62,21 +63,31 @@ export async function GET(request: Request) {
       !query.search &&
       !query.supplier &&
       query.limit >= 70;
+    if (warmOnly && !eligibleForFullSnapshot)
+      return new Response(null, { status: 204 });
     if (eligibleForFullSnapshot) {
-      let snapshot = forceRefresh
+      const cached = forceRefresh
         ? null
-        : (
-            await readSapCache<CachedOpenGrpoSnapshot>(db, {
-              key: OPEN_GRPO_SNAPSHOT_CACHE_KEY,
-              environment,
-              company,
-            })
-          )?.payload ?? null;
-      if (!snapshot) {
-        snapshot = await refreshOpenGrpoSnapshot(db, environment);
-      }
-      const states = await grpoUploadStates(db, user, company, snapshot.records);
-      return overlayLiveUploadsOnGrpoSnapshot(snapshot, states);
+        : await readSapCache<CachedOpenGrpoSnapshot>(db, {
+            key: OPEN_GRPO_SNAPSHOT_CACHE_KEY,
+            environment,
+            company,
+            staleForMs: params.get("background") === "1" ? 10 * 60_000 : 0,
+          });
+      // Sidebar prefetch must never initiate an SAP session.
+      if (warmOnly && !cached) return new Response(null, { status: 204 });
+      const snapshot =
+        cached?.payload ?? (await refreshOpenGrpoSnapshot(db, environment));
+      const states = await grpoUploadStates(
+        db,
+        user,
+        company,
+        snapshot.records,
+      );
+      return {
+        ...overlayLiveUploadsOnGrpoSnapshot(snapshot, states),
+        ...(cached?.stale ? { needsRefresh: true } : {}),
+      };
     }
 
     return withSapServiceLayer(async (client) => {

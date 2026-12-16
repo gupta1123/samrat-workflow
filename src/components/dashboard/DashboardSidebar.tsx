@@ -32,6 +32,12 @@ const settingsItem = {
 
 const helpItem = { href: "/help", label: "Help", icon: HelpCircle };
 
+function warmReceipts() {
+  void import("@/lib/grpo-import-client")
+    .then(({ warmOpenReceipts }) => warmOpenReceipts())
+    .catch(() => {});
+}
+
 const sections = [
   {
     title: "Main",
@@ -135,10 +141,16 @@ export function DashboardSidebar({
       href === "/"
         ? pathname === href
         : pathname === href || pathname.startsWith(`${href}/`);
+    const warm =
+      !active && href === "/sap-inspector/open-grpos"
+        ? warmReceipts
+        : undefined;
     return (
       <li key={href}>
         <Link
           href={href}
+          onMouseEnter={warm}
+          onFocus={warm}
           aria-label={label}
           title={collapsed ? label : undefined}
           aria-current={active ? "page" : undefined}

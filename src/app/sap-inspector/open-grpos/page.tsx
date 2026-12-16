@@ -52,7 +52,10 @@ export default function OpenGrpoInspectorPage() {
               Non-Material Invoices
             </Button>
           </div>
-          {view === "receipts" ? <OpenGrpoList /> : <FtpInvoiceInbox />}
+          <div hidden={view !== "receipts"}>
+            <OpenGrpoList visible={view === "receipts"} />
+          </div>
+          {view === "invoices" && <FtpInvoiceInbox />}
         </div>
       </main>
     </AppShell>

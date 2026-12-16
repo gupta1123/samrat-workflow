@@ -1,4 +1,5 @@
 import { apiFetch } from "./api-client";
+import { createSupabaseBrowserClient } from "./supabase/client";
 import { enqueueCaseAnalysis } from "./case-persistence";
 import type {
   GrpoImportResult,
@@ -9,7 +10,9 @@ import type {
 } from "./grpo-import";
 import type { SapInspectorRecord } from "./sap-inspector";
 
-type OpenReceiptSnapshot = {
+export type OpenReceiptSnapshot = {
+  fetchedAt: string | null;
+  needsRefresh?: boolean;
   records: SapInspectorRecord[];
   uploads: Record<string, GrpoUploadState>;
   pdfs: Record<string, GrpoPdfAvailability>;
@@ -17,14 +20,11 @@ type OpenReceiptSnapshot = {
   automaticStatuses: Record<string, GrpoAutomaticStatus>;
 };
 
-const OPEN_RECEIPT_CACHE_TTL_MS = 45_000;
-let openReceiptCache: {
-  snapshot: OpenReceiptSnapshot;
-  expiresAt: number;
-} | null = null;
+export class ReceiptAccessError extends Error {}
 
-export function invalidateOpenReceiptCache() {
-  openReceiptCache = null;
+async function receiptOwner() {
+  const { data } = await createSupabaseBrowserClient().auth.getSession();
+  return data.session?.user.id ?? null;
 }
 
 export async function fetchOpenReceiptSnapshot(
@@ -32,26 +32,23 @@ export async function fetchOpenReceiptSnapshot(
   onProgress: (count: number) => void,
   fetcher = apiFetch,
   onBatch?: (snapshot: OpenReceiptSnapshot) => void,
-  options?: { forceRefresh?: boolean },
+  options?: {
+    forceRefresh?: boolean;
+    warmOnly?: boolean;
+    background?: boolean;
+  },
 ): Promise<OpenReceiptSnapshot> {
-  const forceRefresh = options?.forceRefresh === true;
-  if (forceRefresh) {
-    openReceiptCache = null;
-  } else if (
-    fetcher === apiFetch &&
-    openReceiptCache &&
-    openReceiptCache.expiresAt > Date.now()
-  ) {
-    onProgress(openReceiptCache.snapshot.records.length);
-    return openReceiptCache.snapshot;
-  }
+  let fetchedAt: string | null = null;
+  let needsRefresh = false;
   const records = new Map<string, SapInspectorRecord>();
   const uploads: OpenReceiptSnapshot["uploads"] = {};
   const pdfs: OpenReceiptSnapshot["pdfs"] = {};
   const drafts: OpenReceiptSnapshot["drafts"] = {};
   const automaticStatuses: OpenReceiptSnapshot["automaticStatuses"] = {};
   const params = new URLSearchParams({ uploaded: "all", limit: "70" });
-  if (forceRefresh) params.set("refresh", "1");
+  if (options?.forceRefresh) params.set("refresh", "1");
+  else if (options?.background) params.set("background", "1");
+  if (options?.warmOnly) params.set("warm", "1");
   let cursor: number | null = null;
 
   do {
@@ -73,6 +70,8 @@ export async function fetchOpenReceiptSnapshot(
         })
       | null;
     signal.throwIfAborted();
+    if (response.status === 401 || response.status === 403)
+      throw new ReceiptAccessError("Please sign in again.");
     if (!response.ok) {
       throw new Error(
         body?.error || "Could not load unbilled receipts from SAP.",
@@ -90,6 +89,9 @@ export async function fetchOpenReceiptSnapshot(
     ) {
       throw new Error("SAP returned an incomplete receipt list. Try again.");
     }
+    if (body.fetchedAt && Number.isFinite(Date.parse(body.fetchedAt)))
+      fetchedAt = body.fetchedAt;
+    needsRefresh ||= body.needsRefresh === true;
     for (const record of body.records) {
       if (!record.docEntry) {
         throw new Error("SAP returned a receipt without a document entry.");
@@ -112,6 +114,7 @@ export async function fetchOpenReceiptSnapshot(
     onProgress(records.size);
     if (cursor !== null && onBatch) {
       onBatch({
+        fetchedAt: null,
         records: [...records.values()],
         uploads: { ...uploads },
         pdfs: { ...pdfs },
@@ -121,21 +124,148 @@ export async function fetchOpenReceiptSnapshot(
     }
   } while (cursor !== null);
 
-  const snapshot = {
+  return {
     records: [...records.values()],
     uploads,
     pdfs,
     drafts,
     automaticStatuses,
+    fetchedAt,
+    needsRefresh,
   };
-  if (fetcher === apiFetch) {
-    openReceiptCache = {
-      snapshot,
-      expiresAt: Date.now() + OPEN_RECEIPT_CACHE_TTL_MS,
-    };
-  }
-  return snapshot;
 }
+
+// One private, in-memory list per signed-in session. Never persist receipt data
+// to browser storage. Any mutation invalidates outstanding speculative reads.
+export function createReceiptLoader(
+  session = receiptOwner,
+  fetcher = apiFetch,
+) {
+  type Saved = {
+    owner: string;
+    snapshot: OpenReceiptSnapshot;
+    savedAt: number;
+  };
+  let saved: Saved | null = null;
+  let warming: { owner: string; task: Promise<void> } | null = null;
+  let version = 0;
+  function invalidate() {
+    version++;
+    saved = null;
+    warming = null;
+  }
+
+  async function warm() {
+    const owner = await session();
+    if (
+      !owner ||
+      (saved?.owner === owner && Date.now() - saved.savedAt < 45_000)
+    )
+      return;
+    if (warming?.owner === owner) return warming.task;
+    const current = version;
+    const task = fetchOpenReceiptSnapshot(
+      AbortSignal.timeout(10_000),
+      () => {},
+      fetcher,
+      undefined,
+      { warmOnly: true, background: true },
+    )
+      .then((snapshot) => {
+        if (current === version)
+          saved = { owner, snapshot, savedAt: Date.now() };
+      })
+      .catch(() => {
+        // A miss or prefetch failure falls back to the usual page request.
+      })
+      .finally(() => {
+        if (warming?.task === task) warming = null;
+      });
+    warming = { owner, task };
+    return task;
+  }
+
+  async function load(
+    signal: AbortSignal,
+    force: boolean,
+    showSaved: (snapshot: OpenReceiptSnapshot) => void,
+    progress: (count: number) => void,
+    partial: (snapshot: OpenReceiptSnapshot) => void,
+  ) {
+    const owner = await session();
+    signal.throwIfAborted();
+    if (saved && saved.owner !== owner) {
+      invalidate();
+      throw new ReceiptAccessError("Please reopen your receipts.");
+    }
+    if (!force && owner && warming?.owner === owner && !saved)
+      await warming.task;
+    signal.throwIfAborted();
+    const current = ++version;
+    const previous =
+      saved && saved.owner === owner && Date.now() - saved.savedAt < 5 * 60_000
+        ? saved.snapshot
+        : null;
+    if (!force && previous) {
+      if (
+        saved &&
+        !previous.needsRefresh &&
+        Date.now() - saved.savedAt < 45_000
+      )
+        return previous;
+      showSaved(previous);
+    }
+    try {
+      let snapshot = await fetchOpenReceiptSnapshot(
+        signal,
+        progress,
+        fetcher,
+        previous || force ? undefined : partial,
+        {
+          forceRefresh: force || !!previous?.needsRefresh,
+          background: true,
+        },
+      );
+      if (snapshot.needsRefresh) {
+        if (owner && current === version)
+          saved = { owner, snapshot, savedAt: Date.now() };
+        showSaved(snapshot);
+        snapshot = await fetchOpenReceiptSnapshot(
+          signal,
+          progress,
+          fetcher,
+          undefined,
+          { forceRefresh: true },
+        );
+      }
+      signal.throwIfAborted();
+      if (
+        owner &&
+        current === version &&
+        previous?.fetchedAt &&
+        snapshot.fetchedAt &&
+        Date.parse(previous.fetchedAt) > Date.parse(snapshot.fetchedAt)
+      )
+        return previous;
+      if (owner && current === version)
+        saved = { owner, snapshot, savedAt: Date.now() };
+      return snapshot;
+    } catch (error) {
+      if (current === version && error instanceof ReceiptAccessError)
+        invalidate();
+      else if (current === version && saved)
+        saved.savedAt = Math.min(saved.savedAt, Date.now() - 45_000);
+      throw error;
+    }
+  }
+
+  return { warm, load, invalidate };
+}
+
+const receiptLoader = createReceiptLoader();
+export const invalidateOpenReceiptCache = receiptLoader.invalidate;
+export const loadOpenReceipts = receiptLoader.load;
+export const warmOpenReceipts = receiptLoader.warm;
 
 type Prepared = Partial<GrpoImportResult> & {
   files?: Array<{ index: number; name: string }>;

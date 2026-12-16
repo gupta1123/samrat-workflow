@@ -65,8 +65,10 @@ export async function readSapCache<T>(
     environment: SapEnvironment;
     company: string;
     now?: number;
+    // Only read-only views that explicitly revalidate may use expired data.
+    staleForMs?: number;
   },
-): Promise<{ payload: T; fetchedAt: string } | null> {
+): Promise<{ payload: T; fetchedAt: string; stale?: true } | null> {
   if (!sapReadCacheEnabled()) return null;
   const now = params.now ?? Date.now();
   const compositeKey = fullKey(params.environment, params.company, params.key);
@@ -85,7 +87,17 @@ export async function readSapCache<T>(
       .maybeSingle();
     if (result.error || !result.data) return null;
     const expiresAtMs = Date.parse(String(result.data.expires_at ?? ""));
-    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now) return null;
+    if (!Number.isFinite(expiresAtMs)) return null;
+    if (expiresAtMs <= now) {
+      if (!params.staleForMs || now - expiresAtMs >= params.staleForMs)
+        return null;
+      // Never promote an expired value to the normal in-memory cache.
+      return {
+        payload: result.data.payload as T,
+        fetchedAt: result.data.fetched_at,
+        stale: true,
+      };
+    }
     const fetchedAt = String(
       result.data.fetched_at ?? new Date(now).toISOString(),
     );

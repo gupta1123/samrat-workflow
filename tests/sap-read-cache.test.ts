@@ -133,9 +133,26 @@ test("sap_read_cache serves L1 hits, falls back to Postgres L2, respects TTL, an
       now: t0 + 61_000,
     });
     assert.equal(expired, null);
+    const preview = {
+      key: "udf:OPCH:TATAINV",
+      environment: "live" as const,
+      company: "SIPL_LIVE",
+      now: t0 + 61_000,
+      staleForMs: 5_000,
+    };
+    assert.equal((await readSapCache(mock.db, preview))?.stale, true);
+    assert.equal(
+      await readSapCache(mock.db, { ...preview, staleForMs: 0 }),
+      null,
+    );
+    assert.equal(
+      await readSapCache(mock.db, { ...preview, now: t0 + 65_000 }),
+      null,
+    );
   } finally {
     clearSapReadCache();
-    if (previous === undefined) delete process.env.SAP_READ_CACHE_ENABLE_IN_TEST;
+    if (previous === undefined)
+      delete process.env.SAP_READ_CACHE_ENABLE_IN_TEST;
     else process.env.SAP_READ_CACHE_ENABLE_IN_TEST = previous;
   }
 });
@@ -163,7 +180,8 @@ test("sap_read_cache fails safe when table is not yet migrated", async () => {
     );
   } finally {
     clearSapReadCache();
-    if (previous === undefined) delete process.env.SAP_READ_CACHE_ENABLE_IN_TEST;
+    if (previous === undefined)
+      delete process.env.SAP_READ_CACHE_ENABLE_IN_TEST;
     else process.env.SAP_READ_CACHE_ENABLE_IN_TEST = previous;
   }
 });
@@ -200,7 +218,10 @@ test("downloadPrivateDocument skips info=1 when valid preloaded metadata is supp
 
   assert.equal(requestedPaths.length, 1);
   assert.ok(!requestedPaths[0].includes("info=1"));
-  assert.equal(Buffer.from(await blob.arrayBuffer()).toString(), bytes.toString());
+  assert.equal(
+    Buffer.from(await blob.arrayBuffer()).toString(),
+    bytes.toString(),
+  );
 });
 
 test("overlayLiveUploadsOnGrpoSnapshot overlays live user upload states onto cached SAP receipts", () => {

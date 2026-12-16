@@ -72,18 +72,30 @@ export async function grpoUploadStates(
   if (!events.data?.length) return states;
   const cases = await db
     .from("packet_cases")
-    .select("id,status,deleted_at,created_at,processing_meta")
+    .select(
+      "id,status,deleted_at,created_at,sapOriginCreatedAt:processing_meta->sapOriginCreatedAt",
+    )
     .eq("owner_user_id", user)
     .in("id", [...new Set(events.data.map((e) => e.case_id))]);
   dbCheck(cases.error);
   if (!cases.data?.length) return states;
-  const files = await db
-    .from("packet_case_files")
-    .select("case_id,content_sha256")
-    .in(
-      "case_id",
-      cases.data!.map((c) => c.id),
-    );
+  // Both queries are scoped to the same already owner-checked cases.
+  const ids = cases.data.map((c) => c.id);
+  const [files, postings] = await Promise.all([
+    db
+      .from("packet_case_files")
+      .select("case_id,content_sha256")
+      .in("case_id", ids),
+    db
+      .from("sap_postings")
+      .select(
+        "case_id,status,sap_docnum,draftSubmissionPending:payload->>draftSubmissionPending,documentType:payload->>documentType,docEntry:response->>DocEntry,draftDocEntry:response->>DraftDocEntry,docNum:response->>DocNum",
+      )
+      .eq("owner_user_id", user)
+      .eq("kind", "AP")
+      .eq("sap_env", environment)
+      .in("case_id", ids),
+  ]);
   dbCheck(files.error);
   for (const event of events.data) {
     const c = cases.data?.find((c) => c.id === event.case_id);
@@ -96,8 +108,7 @@ export async function grpoUploadStates(
     );
     if (
       !c ||
-      sapCaseEnvironment(sapCaseOrigin(c.created_at, c.processing_meta)) !==
-        environment ||
+      sapCaseEnvironment(sapCaseOrigin(c.created_at, c)) !== environment ||
       !Array.isArray(hashes) ||
       !hashes.length ||
       !hashes.every((h) => typeof h === "string" && stored.has(h))
@@ -114,15 +125,6 @@ export async function grpoUploadStates(
   }
   const linked = Object.values(states);
   if (!linked.length) return states;
-  const postings = await db
-    .from("sap_postings")
-    .select(
-      "case_id,status,sap_docnum,draftSubmissionPending:payload->>draftSubmissionPending,documentType:payload->>documentType,docEntry:response->>DocEntry,draftDocEntry:response->>DraftDocEntry,docNum:response->>DocNum",
-    )
-    .eq("owner_user_id", user)
-    .eq("kind", "AP")
-    .eq("sap_env", environment)
-    .in("case_id", [...new Set(linked.map((state) => state.caseId))]);
   // Missing posting data must never become a false "Not drafted" badge.
   if (postings.error) {
     console.error("Could not read SAP draft status for imported receipts");
