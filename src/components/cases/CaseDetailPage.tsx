@@ -2001,7 +2001,18 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
       activePreviewFile.signedUrl ??
       null)
     : null;
-  const privateDocument = usePrivateDocumentUrl(rawActiveFileUrl);
+  const privateDocument = usePrivateDocumentUrl(
+    rawActiveFileUrl,
+    activePreviewFile
+      ? {
+          size: activePreviewFile.sizeBytes,
+          sha256: activePreviewFile.sha256,
+          mimeType: activePreviewFile.mimeType,
+          chunkSize: activePreviewFile.chunkSize,
+          downloadChunkSize: activePreviewFile.downloadChunkSize,
+        }
+      : null,
+  );
   const activeFileUrl = privateDocument.url;
   const previewUrlError = rawPreviewUrlError || privateDocument.error;
   const previewPdfPageCount =

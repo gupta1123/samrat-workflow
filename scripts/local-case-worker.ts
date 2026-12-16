@@ -5,6 +5,7 @@ import {
 } from "../src/server/sap/config";
 import { processCaseJob } from "../src/server/process-job";
 import { processSapMatchJob } from "../src/server/sap/match-job";
+import { refreshOpenGrpoSnapshot } from "../src/server/sap/open-grpo-snapshot";
 import { createSupabaseAdminClient } from "../src/server/supabase/admin";
 import {
   cleanupConsumedUploadParts,
@@ -14,9 +15,12 @@ import {
 const IDLE_POLL_MS = 400;
 const RECOVERY_INTERVAL_MS = 15 * 1000;
 const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const SAP_CACHE_REFRESH_INTERVAL_MS = 120 * 1000;
 let stopping = false;
 let lastRecoveryAt = 0;
 let lastCleanupAt = 0;
+let lastSapCacheRefreshAt = 0;
+let sapCacheRefreshInFlight = false;
 
 function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -101,6 +105,27 @@ async function cleanupOrphanUploads() {
   lastCleanupAt = Date.now();
 }
 
+function warmSapReadCacheIfDue() {
+  if (sapCacheRefreshInFlight) return;
+  const now = Date.now();
+  if (now - lastSapCacheRefreshAt < SAP_CACHE_REFRESH_INTERVAL_MS) return;
+  lastSapCacheRefreshAt = now;
+  sapCacheRefreshInFlight = true;
+  void refreshOpenGrpoSnapshot(
+    createSupabaseAdminClient({ fetchTimeoutMs: 15_000 }),
+    readSapEnvironment(),
+  )
+    .catch((error) => {
+      const text = error instanceof Error ? error.message : String(error);
+      if (!/Missing SAP_SL_|not configured/i.test(text)) {
+        console.warn("[sap-cache] Background snapshot refresh failed:", text);
+      }
+    })
+    .finally(() => {
+      sapCacheRefreshInFlight = false;
+    });
+}
+
 async function runMaintenanceIfDue() {
   const now = Date.now();
   if (now - lastRecoveryAt >= RECOVERY_INTERVAL_MS) {
@@ -109,6 +134,7 @@ async function runMaintenanceIfDue() {
   if (now - lastCleanupAt >= CLEANUP_INTERVAL_MS) {
     await cleanupOrphanUploads();
   }
+  warmSapReadCacheIfDue();
 }
 
 async function run() {

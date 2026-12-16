@@ -61,6 +61,9 @@ export type SavedCaseFile = {
   storagePath: string;
   mimeType: string | null;
   sizeBytes: number | null;
+  sha256?: string | null;
+  chunkSize?: number | null;
+  downloadChunkSize?: number | null;
   createdAt: string;
   signedUrl: string | null;
 };
@@ -202,7 +205,7 @@ type CachedCaseDetail = {
   value: CaseDetailResponse;
 };
 
-const CASE_DETAIL_CACHE_TTL_MS = 15_000;
+const CASE_DETAIL_CACHE_TTL_MS = 60_000;
 const caseDetailCache = new Map<string, CachedCaseDetail>();
 const pendingCaseDetailReads = new Map<string, Promise<CaseDetailResponse>>();
 

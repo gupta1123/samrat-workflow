@@ -1,9 +1,53 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { downloadPrivateDocument } from "./file-transfer-client";
+import {
+  downloadPrivateDocument,
+  type PreloadedPrivateDocumentInfo,
+} from "./file-transfer-client";
 
-export function usePrivateDocumentUrl(source: string | null) {
+const MAX_CACHED_DOCUMENTS = 8;
+const CACHED_DOCUMENT_TTL_MS = 10 * 60 * 1000;
+const verifiedBlobCache = new Map<
+  string,
+  { blob: Blob; sha256: string | null; expiresAt: number }
+>();
+const pendingBlobDownloads = new Map<string, Promise<Blob>>();
+
+function readCachedBlob(source: string, expectedSha256: string | null): Blob | null {
+  const entry = verifiedBlobCache.get(source);
+  if (!entry) return null;
+  if (
+    entry.expiresAt <= Date.now() ||
+    (expectedSha256 && entry.sha256 !== expectedSha256)
+  ) {
+    verifiedBlobCache.delete(source);
+    return null;
+  }
+  // Refresh LRU recency.
+  verifiedBlobCache.delete(source);
+  verifiedBlobCache.set(source, entry);
+  return entry.blob;
+}
+
+function writeCachedBlob(source: string, sha256: string | null, blob: Blob) {
+  verifiedBlobCache.delete(source);
+  verifiedBlobCache.set(source, {
+    blob,
+    sha256,
+    expiresAt: Date.now() + CACHED_DOCUMENT_TTL_MS,
+  });
+  while (verifiedBlobCache.size > MAX_CACHED_DOCUMENTS) {
+    const oldestKey = verifiedBlobCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    verifiedBlobCache.delete(oldestKey);
+  }
+}
+
+export function usePrivateDocumentUrl(
+  source: string | null,
+  preloadedInfo?: PreloadedPrivateDocumentInfo | null,
+) {
   const [state, setState] = useState<{
     source: string | null;
     url: string | null;
@@ -16,18 +60,60 @@ export function usePrivateDocumentUrl(source: string | null) {
       "content",
     ) === "1",
   );
+  const preloadedSize = preloadedInfo?.size ?? null;
+  const preloadedSha = preloadedInfo?.sha256 ?? null;
+  const preloadedMime = preloadedInfo?.mimeType ?? null;
+  const preloadedChunkSize = preloadedInfo?.chunkSize ?? null;
+  const preloadedDownloadChunkSize = preloadedInfo?.downloadChunkSize ?? null;
+
   useEffect(() => {
     if (!source || !privateFile) return;
-    const controller = new AbortController();
+    const cached = readCachedBlob(source, preloadedSha);
+    if (cached) {
+      const objectUrl = URL.createObjectURL(cached);
+      setState({ source, url: objectUrl, error: null });
+      return () => {
+        URL.revokeObjectURL(objectUrl);
+      };
+    }
+
+    let cancelled = false;
     let objectUrl: string | null = null;
-    void downloadPrivateDocument(source, controller.signal)
+    const info: PreloadedPrivateDocumentInfo | undefined =
+      preloadedSize && preloadedSha && preloadedChunkSize
+        ? {
+            size: preloadedSize,
+            sha256: preloadedSha,
+            mimeType: preloadedMime,
+            chunkSize: preloadedChunkSize,
+            downloadChunkSize: preloadedDownloadChunkSize,
+          }
+        : undefined;
+    const pendingKey = preloadedSha ? `${source}#${preloadedSha}` : source;
+
+    let download = pendingBlobDownloads.get(pendingKey);
+    if (!download) {
+      download = downloadPrivateDocument(source, undefined, {}, info)
+        .then((blob) => {
+          writeCachedBlob(source, preloadedSha, blob);
+          return blob;
+        })
+        .finally(() => {
+          if (pendingBlobDownloads.get(pendingKey) === download) {
+            pendingBlobDownloads.delete(pendingKey);
+          }
+        });
+      pendingBlobDownloads.set(pendingKey, download);
+    }
+
+    void download
       .then((blob) => {
-        if (controller.signal.aborted) return;
+        if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
         setState({ source, url: objectUrl, error: null });
       })
       .catch((error) => {
-        if (!controller.signal.aborted)
+        if (!cancelled)
           setState({
             source,
             url: null,
@@ -38,10 +124,18 @@ export function usePrivateDocumentUrl(source: string | null) {
           });
       });
     return () => {
-      controller.abort();
+      cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [source, privateFile]);
+  }, [
+    source,
+    privateFile,
+    preloadedSize,
+    preloadedSha,
+    preloadedMime,
+    preloadedChunkSize,
+    preloadedDownloadChunkSize,
+  ]);
   return {
     url: privateFile ? (state.source === source ? state.url : null) : source,
     error: privateFile && state.source === source ? state.error : null,

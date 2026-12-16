@@ -14,7 +14,7 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AppShell } from "@/components/dashboard/AppShell";
 import Link from "next/link";
@@ -315,8 +315,11 @@ export function SapInspectorPage() {
   const [filter, setFilter] = useState<RecordFilter>("all");
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const inFlightRef = useRef<Set<SapInspectorDataset>>(new Set());
 
   const load = useCallback(async (dataset: SapInspectorDataset, force = false) => {
+    if (!force && inFlightRef.current.has(dataset)) return;
+    inFlightRef.current.add(dataset);
     setStates((current) => ({ ...current, [dataset]: { status: "loading" } }));
     try {
       const params = new URLSearchParams({ dataset, limit: "100" });
@@ -348,6 +351,8 @@ export function SapInspectorPage() {
             error instanceof Error ? error.message : "Could not read SAP data.",
         },
       }));
+    } finally {
+      inFlightRef.current.delete(dataset);
     }
   }, []);
 

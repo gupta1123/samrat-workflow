@@ -13,6 +13,10 @@ import { storedSupplyNature } from "@/lib/supply-nature";
 import { groupDocumentsForVerification } from "@/server/services/verification";
 import type { CaseDoc } from "@/types/pipeline";
 import { caseFileContentUrl } from "@/server/case-files";
+import {
+  FILE_CHUNK_BYTES,
+  FILE_DOWNLOAD_CHUNK_BYTES,
+} from "@/lib/file-transfer";
 import { getPersistedCaseIssueCount } from "@/lib/case-issues";
 import { refreshEWayBillValidityIssues } from "@/server/eway-bill-validity";
 type Context = { params: Promise<{ id: string }> };
@@ -52,25 +56,77 @@ export async function GET(request: Request, context: Context) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
     const row = await ownedCase(db, user, id);
-    await refreshEWayBillValidityIssues(db, row);
-    const [files, documents, mismatches] = await Promise.all([
+    const caseUuid = uuid(id);
+    const shipmentIndexes = splitShipmentIndex(row.processing_meta, id);
+    const duplicateCasesPromise = row.upload_fingerprint
+      ? db
+          .from("packet_cases")
+          .select("id, display_name, status, created_at")
+          .eq("owner_user_id", user)
+          .eq("upload_fingerprint", row.upload_fingerprint)
+          .neq("id", id)
+          .is("deleted_at", null)
+          .order("created_at")
+      : Promise.resolve({ data: [], error: null });
+    const shipmentCasesPromise =
+      shipmentIndexes.size > 1
+        ? db
+            .from("packet_cases")
+            .select(
+              "id, display_name, buyer_name, invoice_number, status, document_count, mismatch_count, processing_meta",
+            )
+            .eq("owner_user_id", user)
+            .in("id", Array.from(shipmentIndexes.keys()))
+            .is("deleted_at", null)
+        : Promise.resolve({ data: [], error: null });
+
+    const [
+      files,
+      documents,
+      initialMismatches,
+      duplicateCasesResult,
+      shipmentCasesResult,
+    ] = await Promise.all([
       db
         .from("packet_case_files")
         .select("*")
-        .eq("case_id", id)
+        .eq("case_id", caseUuid)
         .order("created_at"),
       db
         .from("packet_documents")
         .select("*")
-        .eq("case_id", id)
+        .eq("case_id", caseUuid)
         .order("created_at"),
       db
         .from("packet_mismatches")
         .select("*")
-        .eq("case_id", id)
+        .eq("case_id", caseUuid)
         .order("created_at"),
+      duplicateCasesPromise,
+      shipmentCasesPromise,
     ]);
-    [files.error, documents.error, mismatches.error].forEach(dbCheck);
+    [
+      files.error,
+      documents.error,
+      initialMismatches.error,
+      duplicateCasesResult.error,
+      shipmentCasesResult.error,
+    ].forEach(dbCheck);
+
+    const ewayUpdated = await refreshEWayBillValidityIssues(
+      db,
+      row,
+      new Date(),
+      documents.data ?? [],
+    );
+    const mismatches = ewayUpdated
+      ? await db
+          .from("packet_mismatches")
+          .select("*")
+          .eq("case_id", caseUuid)
+          .order("created_at")
+      : initialMismatches;
+    dbCheck(mismatches.error);
 
     const documentResults = documents.data!.map((d) => ({
       id: d.id,
@@ -122,35 +178,6 @@ export async function GET(request: Request, context: Context) {
         )
       : [];
 
-    const duplicateCasesPromise = row.upload_fingerprint
-      ? db
-          .from("packet_cases")
-          .select("id, display_name, status, created_at")
-          .eq("owner_user_id", user)
-          .eq("upload_fingerprint", row.upload_fingerprint)
-          .neq("id", id)
-          .is("deleted_at", null)
-          .order("created_at")
-      : Promise.resolve({ data: [], error: null });
-    const shipmentIndexes = splitShipmentIndex(row.processing_meta, id);
-    const shipmentCasesPromise =
-      shipmentIndexes.size > 1
-        ? db
-            .from("packet_cases")
-            .select(
-              "id, display_name, buyer_name, invoice_number, status, document_count, mismatch_count, processing_meta",
-            )
-            .eq("owner_user_id", user)
-            .in("id", Array.from(shipmentIndexes.keys()))
-            .is("deleted_at", null)
-        : Promise.resolve({ data: [], error: null });
-    const [duplicateCasesResult, shipmentCasesResult] = await Promise.all([
-      duplicateCasesPromise,
-      shipmentCasesPromise,
-    ]);
-    dbCheck(duplicateCasesResult.error);
-    dbCheck(shipmentCasesResult.error);
-
     const duplicateCases = (duplicateCasesResult.data ?? []).map((entry) => ({
       id: entry.id,
       displayName: entry.display_name,
@@ -178,6 +205,9 @@ export async function GET(request: Request, context: Context) {
       storagePath: f.storage_path,
       mimeType: f.mime_type,
       sizeBytes: f.size_bytes,
+      sha256: f.content_sha256 ?? null,
+      chunkSize: FILE_CHUNK_BYTES,
+      downloadChunkSize: FILE_DOWNLOAD_CHUNK_BYTES,
       createdAt: f.created_at,
       signedUrl: caseFileContentUrl(id, f.id),
     }));

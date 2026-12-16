@@ -222,25 +222,58 @@ export async function uploadFileThroughWebsite(
   return session.id;
 }
 
+export type PreloadedPrivateDocumentInfo = {
+  size?: number | null;
+  sha256?: string | null;
+  mimeType?: string | null;
+  chunkSize?: number | null;
+  downloadChunkSize?: number | null;
+};
+
+function hasValidDocumentInfo(info: PreloadedPrivateDocumentInfo | null | undefined): info is {
+  size: number;
+  sha256: string;
+  mimeType?: string | null;
+  chunkSize: number;
+  downloadChunkSize?: number | null;
+} {
+  return Boolean(
+    info &&
+      Number.isSafeInteger(info.size) &&
+      (info.size as number) >= 1 &&
+      (info.size as number) <= MAX_FILE_BYTES &&
+      typeof info.sha256 === "string" &&
+      /^[0-9a-f]{64}$/.test(info.sha256) &&
+      info.chunkSize === FILE_CHUNK_BYTES,
+  );
+}
+
 /** Fetch authenticated byte ranges, then verify the original file before displaying it. */
 export async function downloadPrivateDocument(
   source: string,
   signal?: AbortSignal,
   deps: Dependencies = {},
+  preloadedInfo?: PreloadedPrivateDocumentInfo | null,
 ) {
-  const infoUrl = new URL(source, "https://same-origin.invalid");
-  infoUrl.searchParams.set("info", "1");
-  const path = `${infoUrl.pathname}${infoUrl.search}`;
-  const response = await transferFetch(path, "metadata", { signal }, deps);
-  const info = await response.json();
-  if (
-    !Number.isSafeInteger(info.size) ||
-    info.size < 1 ||
-    info.size > MAX_FILE_BYTES ||
-    !/^[0-9a-f]{64}$/.test(info.sha256) ||
-    info.chunkSize !== FILE_CHUNK_BYTES
-  )
-    throw new Error("The document metadata could not be verified.");
+  let info: {
+    size: number;
+    sha256: string;
+    mimeType?: string | null;
+    chunkSize: number;
+    downloadChunkSize?: number | null;
+  };
+  if (hasValidDocumentInfo(preloadedInfo)) {
+    info = preloadedInfo;
+  } else {
+    const infoUrl = new URL(source, "https://same-origin.invalid");
+    infoUrl.searchParams.set("info", "1");
+    const path = `${infoUrl.pathname}${infoUrl.search}`;
+    const response = await transferFetch(path, "metadata", { signal }, deps);
+    const fetched = await response.json();
+    if (!hasValidDocumentInfo(fetched))
+      throw new Error("The document metadata could not be verified.");
+    info = fetched;
+  }
   const data = new Uint8Array(info.size);
   const chunkSize =
     info.downloadChunkSize === FILE_DOWNLOAD_CHUNK_BYTES

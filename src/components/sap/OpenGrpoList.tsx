@@ -13,6 +13,7 @@ import {
   GrpoAnalysisStartError,
   fetchOpenReceiptSnapshot,
   importGrpoAndAnalyze,
+  invalidateOpenReceiptCache,
   recycleImportedGrpo,
 } from "@/lib/grpo-import-client";
 import {
@@ -468,6 +469,7 @@ export function OpenGrpoList() {
     setActionError(null);
     try {
       await recycleImportedGrpo(pendingDelete.entry, pendingDelete.caseId);
+      invalidateOpenReceiptCache();
       setPendingDelete(null);
       setActionCase(null);
       changeTab("no");
@@ -494,6 +496,7 @@ export function OpenGrpoList() {
     setActionCase(null);
     try {
       const result = await importGrpoAndAnalyze(entry, setProgress);
+      invalidateOpenReceiptCache();
       router.replace(`/cases/${result.caseId}`);
     } catch (error) {
       setActionError(
@@ -542,6 +545,7 @@ export function OpenGrpoList() {
           (partial) => {
             if (active) setData(partial);
           },
+          { forceRefresh: refresh > 0 },
         );
         if (active) setData(snapshot);
       } catch {

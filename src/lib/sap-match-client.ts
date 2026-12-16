@@ -69,20 +69,89 @@ function errorText(body: Record<string, unknown>, fallback: string) {
   return typeof body.error === "string" && body.error ? body.error : fallback;
 }
 
+const SAP_MATCH_CACHE_TTL_MS = 30_000;
+const DRAFT_PREVIEW_CACHE_TTL_MS = 60_000;
+const sapMatchCache = new Map<
+  string,
+  { value: SapMatchResponse; expiresAt: number }
+>();
+const pendingSapMatchRequests = new Map<string, Promise<SapMatchResponse>>();
+const draftPreviewCache = new Map<
+  string,
+  { value: DraftHeaderPreview; expiresAt: number }
+>();
+const pendingDraftPreviewRequests = new Map<
+  string,
+  Promise<DraftHeaderPreview>
+>();
+
+function isCacheableSapMatch(response: SapMatchResponse) {
+  const status = response.matchJob?.status;
+  if (status === "queued" || status === "running") return false;
+  return Boolean(
+    response.available || response.draftDetails || response.postedDetails,
+  );
+}
+
+export function invalidateSapMatchCache(caseId: string) {
+  sapMatchCache.delete(caseId);
+  pendingSapMatchRequests.delete(caseId);
+  draftPreviewCache.delete(`${caseId}:0`);
+  draftPreviewCache.delete(`${caseId}:1`);
+  pendingDraftPreviewRequests.delete(`${caseId}:0`);
+  pendingDraftPreviewRequests.delete(`${caseId}:1`);
+}
+
 export async function fetchSapMatch(
   caseId: string,
   refresh = false,
 ): Promise<SapMatchResponse> {
-  const response = await apiFetch(
-    `/api/cases/${encodeURIComponent(caseId)}/sap-match${refresh ? "?refresh=1" : ""}`,
-    {
-      cache: "no-store",
-    },
-  );
-  const body = await readJson(response);
-  if (!response.ok)
-    throw new Error(errorText(body, "Could not load the SAP match."));
-  return body as unknown as SapMatchResponse;
+  if (refresh) {
+    invalidateSapMatchCache(caseId);
+  } else {
+    const cached = sapMatchCache.get(caseId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    if (cached) sapMatchCache.delete(caseId);
+    const pending = pendingSapMatchRequests.get(caseId);
+    if (pending) return pending;
+  }
+
+  const request = (async () => {
+    const response = await apiFetch(
+      `/api/cases/${encodeURIComponent(caseId)}/sap-match${refresh ? "?refresh=1" : ""}`,
+      {
+        cache: "no-store",
+      },
+    );
+    const body = await readJson(response);
+    if (!response.ok)
+      throw new Error(errorText(body, "Could not load the SAP match."));
+    const parsed = body as unknown as SapMatchResponse;
+    if (isCacheableSapMatch(parsed)) {
+      sapMatchCache.set(caseId, {
+        value: parsed,
+        expiresAt: Date.now() + SAP_MATCH_CACHE_TTL_MS,
+      });
+    } else {
+      sapMatchCache.delete(caseId);
+    }
+    return parsed;
+  })().finally(() => {
+    if (pendingSapMatchRequests.get(caseId) === request) {
+      pendingSapMatchRequests.delete(caseId);
+    }
+  });
+
+  if (!refresh) {
+    pendingSapMatchRequests.set(caseId, request);
+  }
+  return request;
+}
+
+export function warmSapMatch(caseId: string) {
+  void fetchSapMatch(caseId).catch(() => {});
 }
 
 export type SapMatchAction =
@@ -115,6 +184,7 @@ export async function postSapMatchAction(
     },
   );
   const body = await readJson(response);
+  if (response.ok) invalidateSapMatchCache(caseId);
   return {
     ok: response.ok,
     error: response.ok ? null : errorText(body, "That did not work."),
@@ -125,13 +195,36 @@ export async function fetchDraftHeaderPreview(
   caseId: string,
   includeSeries = false,
 ): Promise<DraftHeaderPreview> {
-  const response = await apiFetch(
-    `/api/cases/${encodeURIComponent(caseId)}/sap-match/draft${includeSeries ? "?series=1" : ""}`,
-  );
-  const body = await readJson(response);
-  if (!response.ok || !body.preview)
-    throw new Error(errorText(body, "Could not load the draft fields."));
-  return body.preview as DraftHeaderPreview;
+  const key = `${caseId}:${includeSeries ? "1" : "0"}`;
+  const cached = draftPreviewCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+  if (cached) draftPreviewCache.delete(key);
+  const pending = pendingDraftPreviewRequests.get(key);
+  if (pending) return pending;
+
+  const request = (async () => {
+    const response = await apiFetch(
+      `/api/cases/${encodeURIComponent(caseId)}/sap-match/draft${includeSeries ? "?series=1" : ""}`,
+    );
+    const body = await readJson(response);
+    if (!response.ok || !body.preview)
+      throw new Error(errorText(body, "Could not load the draft fields."));
+    const preview = body.preview as DraftHeaderPreview;
+    draftPreviewCache.set(key, {
+      value: preview,
+      expiresAt: Date.now() + DRAFT_PREVIEW_CACHE_TTL_MS,
+    });
+    return preview;
+  })().finally(() => {
+    if (pendingDraftPreviewRequests.get(key) === request) {
+      pendingDraftPreviewRequests.delete(key);
+    }
+  });
+
+  pendingDraftPreviewRequests.set(key, request);
+  return request;
 }
 
 export async function createMatchedSapDraft(
@@ -147,6 +240,7 @@ export async function createMatchedSapDraft(
     },
   );
   const body = await readJson(response);
+  if (response.ok) invalidateSapMatchCache(caseId);
   return {
     ok: response.ok,
     numberingSeriesRequired: body.numberingSeriesRequired === true,

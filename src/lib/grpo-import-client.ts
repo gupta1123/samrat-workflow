@@ -17,23 +17,49 @@ type OpenReceiptSnapshot = {
   automaticStatuses: Record<string, GrpoAutomaticStatus>;
 };
 
+const OPEN_RECEIPT_CACHE_TTL_MS = 45_000;
+let openReceiptCache: {
+  snapshot: OpenReceiptSnapshot;
+  expiresAt: number;
+} | null = null;
+
+export function invalidateOpenReceiptCache() {
+  openReceiptCache = null;
+}
+
 export async function fetchOpenReceiptSnapshot(
   signal: AbortSignal,
   onProgress: (count: number) => void,
   fetcher = apiFetch,
   onBatch?: (snapshot: OpenReceiptSnapshot) => void,
+  options?: { forceRefresh?: boolean },
 ): Promise<OpenReceiptSnapshot> {
+  const forceRefresh = options?.forceRefresh === true;
+  if (forceRefresh) {
+    openReceiptCache = null;
+  } else if (
+    fetcher === apiFetch &&
+    openReceiptCache &&
+    openReceiptCache.expiresAt > Date.now()
+  ) {
+    onProgress(openReceiptCache.snapshot.records.length);
+    return openReceiptCache.snapshot;
+  }
   const records = new Map<string, SapInspectorRecord>();
   const uploads: OpenReceiptSnapshot["uploads"] = {};
   const pdfs: OpenReceiptSnapshot["pdfs"] = {};
   const drafts: OpenReceiptSnapshot["drafts"] = {};
   const automaticStatuses: OpenReceiptSnapshot["automaticStatuses"] = {};
   const params = new URLSearchParams({ uploaded: "all", limit: "70" });
+  if (forceRefresh) params.set("refresh", "1");
   let cursor: number | null = null;
 
   do {
     signal.throwIfAborted();
-    if (cursor !== null) params.set("before", String(cursor));
+    if (cursor !== null) {
+      params.set("before", String(cursor));
+      params.delete("refresh");
+    }
     const response = await fetcher(`/api/sap-inspector/open-grpos?${params}`, {
       cache: "no-store",
       signal,
@@ -95,13 +121,20 @@ export async function fetchOpenReceiptSnapshot(
     }
   } while (cursor !== null);
 
-  return {
+  const snapshot = {
     records: [...records.values()],
     uploads,
     pdfs,
     drafts,
     automaticStatuses,
   };
+  if (fetcher === apiFetch) {
+    openReceiptCache = {
+      snapshot,
+      expiresAt: Date.now() + OPEN_RECEIPT_CACHE_TTL_MS,
+    };
+  }
+  return snapshot;
 }
 
 type Prepared = Partial<GrpoImportResult> & {

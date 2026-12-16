@@ -5,7 +5,15 @@ import {
 } from "@/lib/sap-inspector";
 import { ApiError, withUser } from "@/server/api/helpers";
 import { clearSapCache, fetchSapOpenPOs } from "@/server/sap/client";
-import { readSapEnvironment } from "@/server/sap/config";
+import {
+  readSapEnvironment,
+  readSapServiceConnection,
+} from "@/server/sap/config";
+import {
+  readSapCache,
+  SAP_INSPECTOR_CACHE_TTL_MS,
+  writeSapCache,
+} from "@/server/sap/read-cache";
 import { withSapServiceLayer } from "@/server/sap/service-layer";
 
 export const runtime = "nodejs";
@@ -39,19 +47,37 @@ function configuredPoReferenceFields() {
 }
 
 export async function GET(request: Request) {
-  return withUser(request, async () => {
+  return withUser(request, async (db) => {
     const search = new URL(request.url).searchParams;
     const dataset = datasetFrom(search.get("dataset"));
     const limit = readLimit(search.get("limit"));
+    const forceRefresh = search.get("refresh") === "1";
     const poReferenceFields = configuredPoReferenceFields();
     const vehicleField = (
       process.env.SAP_GRPO_VEHICLE_FIELD ?? "U_VEHNO"
     ).trim();
+    const environment = readSapEnvironment();
+    const company = (() => {
+      try {
+        return readSapServiceConnection(environment).company;
+      } catch {
+        return environment;
+      }
+    })();
+    const cacheKey = `inspector:${dataset}:${limit}`;
+
+    if (!forceRefresh) {
+      const cached = await readSapCache<SapInspectorResponse>(db, {
+        key: cacheKey,
+        environment,
+        company,
+      });
+      if (cached) return cached.payload;
+    }
 
     try {
       if (dataset === "open-po") {
-        if (search.get("refresh") === "1") clearSapCache();
-        const environment = readSapEnvironment();
+        if (forceRefresh) clearSapCache();
         const rows = await fetchSapOpenPOs(environment);
         const selected = rows.slice(0, limit);
         const response: SapInspectorResponse = {
@@ -67,6 +93,14 @@ export async function GET(request: Request) {
             vehicleField,
           }),
         };
+        await writeSapCache(db, {
+          key: cacheKey,
+          environment,
+          company,
+          payload: response,
+          ttlMs: SAP_INSPECTOR_CACHE_TTL_MS,
+          fetchedAt: response.fetchedAt,
+        });
         return response;
       }
 
@@ -88,7 +122,7 @@ export async function GET(request: Request) {
       const response: SapInspectorResponse = {
         dataset,
         source: "SAP Business One Service Layer",
-        environment: readSapEnvironment(),
+        environment,
         fetchedAt: new Date().toISOString(),
         limit,
         truncated: rows.length >= limit,
@@ -97,6 +131,14 @@ export async function GET(request: Request) {
           vehicleField,
         }),
       };
+      await writeSapCache(db, {
+        key: cacheKey,
+        environment,
+        company,
+        payload: response,
+        ttlMs: SAP_INSPECTOR_CACHE_TTL_MS,
+        fetchedAt: response.fetchedAt,
+      });
       return response;
     } catch (error) {
       console.error("SAP inspector read failed", {

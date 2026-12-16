@@ -21,6 +21,13 @@ import {
   readAutomaticGrpoImportHistory,
 } from "@/server/sap/automatic-grpo";
 import { grpoUploadStates } from "@/server/sap/grpo-import";
+import {
+  OPEN_GRPO_SNAPSHOT_CACHE_KEY,
+  overlayLiveUploadsOnGrpoSnapshot,
+  refreshOpenGrpoSnapshot,
+  type CachedOpenGrpoSnapshot,
+} from "@/server/sap/open-grpo-snapshot";
+import { readSapCache, sapReadCacheEnabled } from "@/server/sap/read-cache";
 import type { SapInspectorRecord } from "@/lib/sap-inspector";
 import type { GrpoAutomaticStatus, GrpoUploadState } from "@/lib/grpo-import";
 export const runtime = "nodejs";
@@ -43,6 +50,35 @@ export async function GET(request: Request) {
     const environment = readSapEnvironment();
     const automatic = productionAutomaticIntake(environment);
     const { company } = readSapServiceConnection(environment);
+    const forceRefresh = params.get("refresh") === "1";
+
+    // Fast path for the full Unbilled Receipts view: serve SAP-side receipts
+    // from the shared Postgres snapshot (or refresh in one single SAP session)
+    // and always overlay live per-user upload/draft states from Postgres.
+    const eligibleForFullSnapshot =
+      sapReadCacheEnabled() &&
+      tab === "all" &&
+      query.before === null &&
+      !query.search &&
+      !query.supplier &&
+      query.limit >= 70;
+    if (eligibleForFullSnapshot) {
+      let snapshot = forceRefresh
+        ? null
+        : (
+            await readSapCache<CachedOpenGrpoSnapshot>(db, {
+              key: OPEN_GRPO_SNAPSHOT_CACHE_KEY,
+              environment,
+              company,
+            })
+          )?.payload ?? null;
+      if (!snapshot) {
+        snapshot = await refreshOpenGrpoSnapshot(db, environment);
+      }
+      const states = await grpoUploadStates(db, user, company, snapshot.records);
+      return overlayLiveUploadsOnGrpoSnapshot(snapshot, states);
+    }
+
     return withSapServiceLayer(async (client) => {
       const records: SapInspectorRecord[] = [];
       const uploads: Record<string, GrpoUploadState> = {};

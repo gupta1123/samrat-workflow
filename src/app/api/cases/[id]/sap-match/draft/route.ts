@@ -13,7 +13,18 @@ import {
   uuid,
   withUser,
 } from "@/server/api/helpers";
-import { sapCaseOrigin, sapEnvironmentLabel } from "@/server/sap/config";
+import {
+  readSapServiceConnection,
+  sapCaseOrigin,
+  sapEnvironmentLabel,
+} from "@/server/sap/config";
+import {
+  readSapCache,
+  SAP_SERIES_CACHE_TTL_MS,
+  SAP_UDF_CACHE_TTL_MS,
+  writeSapCache,
+} from "@/server/sap/read-cache";
+import { indianFinancialYear } from "@/server/sap/numbering-series";
 import { invoiceCurrencyMatchesSap } from "@/server/sap/currency";
 import { fetchSapOpenGRPOs, fetchSapOpenPOs } from "@/server/sap/client";
 import { openDocumentDraftFields } from "@/server/sap/open-document-draft-fields";
@@ -94,11 +105,26 @@ async function loadHeader(
 export async function GET(request: Request, context: Context) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
+    const wantSeries = new URL(request.url).searchParams.get("series") === "1";
     const row = await ownedCase(db, user, id);
     const sapEnv = requireActiveSapCase(
       sapCaseOrigin(row.created_at, row.processing_meta),
     );
-    const job = await readSapMatchJob(db, user, id);
+    const [job, documents, mismatches] = await Promise.all([
+      readSapMatchJob(db, user, id),
+      db
+        .from("packet_documents")
+        .select("client_document_id, document_type, extracted_fields")
+        .eq("case_id", id)
+        .order("created_at"),
+      db
+        .from("packet_mismatches")
+        .select("field_name, values_json, resolution_status")
+        .eq("case_id", id)
+        .eq("field_name", UNRELATED_DOCUMENT_FIELD),
+    ]);
+    dbCheck(documents.error);
+    dbCheck(mismatches.error);
     if (
       job?.status !== "succeeded" ||
       !job.result?.available ||
@@ -111,31 +137,111 @@ export async function GET(request: Request, context: Context) {
       );
     }
     const match = job.result;
-    const header = await withSapServiceLayer(async (client) => {
-      const header = await loadHeader(db, client, id, match);
-      const preview: DraftHeaderPreview = header.preview;
-      if (new URL(request.url).searchParams.get("series") === "1") {
-        const base = match.result.baseDocuments[0];
-        if (!base)
-          throw new ApiError(
-            "Match a SAP base document before choosing its numbering series.",
-            409,
+    const { company } = readSapServiceConnection(sapEnv);
+    const udfCacheKey = `udf:OPCH:${DRAFT_FIELD_NAMES.join(",")}`;
+    const postingDate = match.result.payload!.docDate;
+    const knownBranchId = match.branch?.bplId ?? null;
+    const seriesCacheKey =
+      wantSeries && knownBranchId !== null
+        ? `series:ap-invoice:${indianFinancialYear(postingDate)}:${knownBranchId}`
+        : null;
+
+    const [cachedUdfs, cachedSeries] = await Promise.all([
+      readSapCache<Record<string, unknown>[]>(db, {
+        key: udfCacheKey,
+        environment: sapEnv,
+        company,
+      }),
+      seriesCacheKey
+        ? readSapCache<Array<{ value: string; label: string }>>(db, {
+            key: seriesCacheKey,
+            environment: sapEnv,
+            company,
+          })
+        : Promise.resolve(null),
+    ]);
+
+    let metadata = cachedUdfs?.payload ?? null;
+    let seriesOptions = cachedSeries?.payload ?? null;
+    const needsSapCall = !metadata || (wantSeries && !seriesOptions);
+
+    if (needsSapCall) {
+      await withSapServiceLayer(async (client) => {
+        if (!metadata) {
+          metadata = await client.getUserFieldsByNames(
+            "OPCH",
+            DRAFT_FIELD_NAMES,
           );
-        const document =
-          base.kind === "GRPO"
-            ? await client.getGrpo(base.docEntry)
-            : await client.getPurchaseOrder(base.docEntry);
-        preview.numberingSeries = {
-          postingDate: match.result.payload!.docDate,
-          options: await client.listGstApInvoiceSeries(
-            match.result.payload!.docDate,
-            document.BPL_IDAssignedToInvoice,
-          ),
-        };
+          await writeSapCache(db, {
+            key: udfCacheKey,
+            environment: sapEnv,
+            company,
+            payload: metadata,
+            ttlMs: SAP_UDF_CACHE_TTL_MS,
+          });
+        }
+        if (wantSeries && !seriesOptions) {
+          const base = match.result.baseDocuments[0];
+          if (!base)
+            throw new ApiError(
+              "Match a SAP base document before choosing its numbering series.",
+              409,
+            );
+          const document =
+            base.kind === "GRPO"
+              ? await client.getGrpo(base.docEntry)
+              : await client.getPurchaseOrder(base.docEntry);
+          const branchId = document.BPL_IDAssignedToInvoice ?? null;
+          seriesOptions = await client.listGstApInvoiceSeries(
+            postingDate,
+            branchId,
+          );
+          if (branchId !== null) {
+            await writeSapCache(db, {
+              key: `series:ap-invoice:${indianFinancialYear(postingDate)}:${branchId}`,
+              environment: sapEnv,
+              company,
+              payload: seriesOptions,
+              ttlMs: SAP_SERIES_CACHE_TTL_MS,
+            });
+          }
+        }
+      }, sapEnv);
+    }
+
+    const excluded = authoritativeOutlierDocumentIds(mismatches.data ?? []);
+    let preview: DraftHeaderPreview;
+    try {
+      preview = buildDraftHeaderFields({
+        invoice: match.invoice,
+        documents: (documents.data ?? []).filter(
+          (doc) => !excluded.has(doc.client_document_id),
+        ),
+        metadata: metadata ?? [],
+        choices: {},
+        service: match.result.method === "2-way",
+      }).preview;
+    } catch (error) {
+      throw new ApiError(
+        error instanceof Error
+          ? error.message
+          : "Could not prepare draft fields.",
+        409,
+      );
+    }
+    if (wantSeries) {
+      if (!match.result.baseDocuments[0]) {
+        throw new ApiError(
+          "Match a SAP base document before choosing its numbering series.",
+          409,
+        );
       }
-      return { ...header, preview };
-    }, sapEnv);
-    return { ok: true, preview: header.preview };
+      preview.numberingSeries = {
+        postingDate,
+        options: seriesOptions ?? [],
+      };
+    }
+    return { ok: true, preview };
   });
 }
 

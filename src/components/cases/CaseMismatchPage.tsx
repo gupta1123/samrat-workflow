@@ -7,11 +7,16 @@ import { SapMatchPanel } from "@/components/cases/SapMatchPanel";
 import { EWayBillValidityCard } from "@/components/cases/EWayBillValidityCard";
 import {
   fetchCaseDetail,
+  fetchCaseDetailPreferCache,
   updateCaseMismatchDecision,
   updateCaseMismatchDecisions,
   type MismatchDecision,
   type SavedCaseDetail,
 } from "@/lib/case-persistence";
+import {
+  invalidateSapMatchCache,
+  warmSapMatch,
+} from "@/lib/sap-match-client";
 import { getComparisonDisplayLabel } from "@/lib/comparison";
 import { getCaseDisplayStatus } from "@/lib/case-status";
 import { DOCUMENT_READABILITY_FIELD } from "@/lib/document-readability";
@@ -1013,11 +1018,20 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
   );
   useEffect(() => {
     let active = true;
-    fetchCaseDetail(caseId)
+    const readDetail =
+      loadAttempt === 0
+        ? fetchCaseDetailPreferCache(caseId)
+        : fetchCaseDetail(caseId);
+    readDetail
       .then((payload) => {
         if (!active) return;
         setDetail(payload);
         setStatus("ready");
+        if (
+          ["completed", "accepted", "rejected"].includes(payload.case.status)
+        ) {
+          warmSapMatch(caseId);
+        }
       })
       .catch((loadError) => {
         if (!active) return;
@@ -1265,6 +1279,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
       setDecisionStatus("updating");
       setDecisionError(null);
       await updateCaseMismatchDecision(caseId, mismatch.id, decision);
+      invalidateSapMatchCache(caseId);
       const refreshed = await fetchCaseDetail(caseId);
       setDetail(refreshed);
       setSelectedMismatchIds((current) => {
@@ -1296,6 +1311,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
         selectedPendingMismatchIds,
         decision,
       );
+      invalidateSapMatchCache(caseId);
       const refreshed = await fetchCaseDetail(caseId);
       setDetail(refreshed);
       setSelectedMismatchIds(new Set());
@@ -1654,6 +1670,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
                         onOpenIssues={() => setReviewMode("mismatches")}
                         onMatchFinished={refreshDetail}
                         onCaseDecided={async () => {
+                          invalidateSapMatchCache(caseId);
                           setDetail(await fetchCaseDetail(caseId));
                         }}
                       />
