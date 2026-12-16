@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { GET } from "../src/app/api/cases/[id]/sap-match/route";
-import { postedFixture } from "./sap-posted-fixture";
+import { matchFixture, postedFixture } from "./sap-posted-fixture";
 
 const userId = "a1111111-1111-4111-8111-111111111111";
 const caseId = "f8753e44-f8ac-412a-b507-58b7e79836f3";
@@ -37,6 +37,7 @@ function setup(
     nextCases?: string[];
     postedCases?: string[];
     historyError?: boolean;
+    jobs?: Record<string, unknown>[];
   } = {},
 ) {
   const env = {
@@ -139,6 +140,7 @@ function setup(
       if (url.pathname === "/rest/v1/sap_postings")
         return Response.json(options.postings ?? [posting]);
       if (url.pathname === "/rest/v1/sap_match_jobs") {
+        if (options.jobs) return Response.json(options.jobs);
         return Response.json([
           {
             status: "running",
@@ -157,10 +159,10 @@ function setup(
   return calls;
 }
 
-async function read(refresh = false) {
+async function read(refresh = false, preview = false) {
   return GET(
     new Request(
-      `https://app.example.invalid/api/cases/${caseId}/sap-match${refresh ? "?refresh=1" : ""}`,
+      `https://app.example.invalid/api/cases/${caseId}/sap-match?${new URLSearchParams({ ...(refresh ? { refresh: "1" } : {}), ...(preview ? { preview: "1" } : {}) })}`,
       {
         headers: { authorization: `Bearer ${jwt}` },
       },
@@ -308,4 +310,49 @@ test("next invoice is omitted when every other reviewable case is already posted
   const result = await read();
   assert.equal(result.status, 200);
   assert.equal((await result.json()).postedDetails.nextCaseId, null);
+});
+
+for (const jobs of [
+  [],
+  [{ status: "succeeded", result: { sapEnv: "live", available: true } }],
+]) {
+  test(`Quick view won't enqueue or return a ${jobs.length ? "different company's" : "missing"} match`, async (t) => {
+    const calls = setup(t, { postings: [], jobs });
+    const response = await read(false, true);
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.available, false);
+    assert.match(data.reason, /No saved match/);
+    assert.equal(calls.at(-1), "/rest/v1/sap_match_jobs");
+    assert.equal(calls.length, 4);
+  });
+}
+test("Quick view returns the comparison without its private context, even with refresh requested", async (t) => {
+  const calls = setup(t, {
+    postings: [],
+    jobs: [
+      {
+        status: "succeeded",
+        result: {
+          sapEnv: "test",
+          available: true,
+          ...matchFixture,
+          context: { internal: true },
+        },
+      },
+    ],
+  });
+  const data = await (await read(true, true)).json();
+  assert.equal(data.available, true);
+  assert.equal(data.context, undefined);
+  assert.equal(data.result.payload.bookedTaxable, 200);
+  assert.equal(calls.length, 4);
+});
+test("Quick view uses the original saved draft without reading a new match", async (t) => {
+  const calls = setup(t, {
+    postings: [{ ...postedFixture, status: "prepared" }],
+  });
+  const data = await (await read(false, true)).json();
+  assert.equal(data.draftDetails.match.result.payload.bookedTaxable, 200);
+  assert.equal(calls.at(-1), "/rest/v1/sap_postings");
 });

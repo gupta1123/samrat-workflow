@@ -4,6 +4,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  X,
+  Eye,
+  ArrowUpRight,
   Filter,
   FolderOpen,
   Plus,
@@ -11,6 +14,8 @@ import {
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
+import * as Dialog from "@radix-ui/react-dialog";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -188,6 +193,79 @@ function getInvoiceLabel(item: SavedCaseRecord) {
   );
 }
 
+const SapQuickView = dynamic(() => import("./SapQuickView"), {
+  loading: () => <Skeleton className="h-32 rounded-xl" />,
+});
+
+function QuickView({ item }: { item: SavedCaseRecord }) {
+  const reference = item.invoiceNumber || item.displayInvoiceNumber;
+  const reviewable = ["completed", "accepted", "rejected"].includes(
+    item.status,
+  );
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#dfd6ca] bg-white px-2.5 py-1.5 text-xs font-medium text-[#623b22] transition-colors hover:border-[#bba694] hover:bg-[#fcf8f3] focus-visible:outline-2 focus-visible:outline-[#774623]">
+        <Eye className="size-4" aria-hidden /> Quick view
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-[#241a11]/35 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
+        <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[800px] flex-col bg-[#f8f6f2] text-[#111827] shadow-2xl outline-none duration-200 data-[state=open]:animate-in data-[state=open]:slide-in-from-right data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right motion-reduce:animate-none">
+          <header className="flex items-start justify-between gap-3 border-b border-[#e6ded2] bg-white px-4 py-4 sm:px-6">
+            <div className="min-w-0">
+              <Dialog.Title className="text-xs font-medium text-[#755239]">
+                Quick view · SAP Draft
+              </Dialog.Title>
+              <Dialog.Description asChild>
+                <div>
+                  <p className="mt-1 break-words text-lg font-semibold">
+                    {getCustomerName(item)}
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-[#62574e]">
+                    {reference ? (
+                      <span className="break-all">Invoice {reference}</span>
+                    ) : item.poNumber ? (
+                      <span>PO {item.poNumber}</span>
+                    ) : null}
+                    <ApprovalPill item={item} />
+                    <ReconciliationText item={item} />
+                  </div>
+                </div>
+              </Dialog.Description>
+            </div>
+            <Dialog.Close
+              aria-label="Close quick view"
+              className="rounded-lg p-2 text-[#64564c] hover:bg-[#f5f1eb]"
+            >
+              <X className="size-5" />
+            </Dialog.Close>
+          </header>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere] sm:p-6">
+            <SapQuickView caseId={item.id} />
+          </div>
+          <footer className="flex items-center justify-between gap-2 border-t border-[#e6ded2] bg-white px-4 py-3 sm:px-6">
+            <Link
+              href={`/cases/${item.id}`}
+              prefetch={false}
+              className="rounded-md px-2 py-2 text-sm font-medium hover:bg-[#f5f1eb]"
+            >
+              View case
+            </Link>
+            {reviewable && (
+              <Link
+                href={`/cases/${item.id}/mismatches?tab=sap`}
+                prefetch={false}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#2b1a10] px-3 py-2.5 text-sm font-medium text-white hover:bg-[#49301f]"
+              >
+                Open SAP Draft <ArrowUpRight className="size-4" />
+              </Link>
+            )}
+          </footer>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
 function FilterSelect<T extends string>({
   value,
   options,
@@ -294,50 +372,48 @@ function CasesMobileCards({
   return (
     <div className="grid grid-cols-1 gap-3 py-4 sm:grid-cols-2">
       {cases.map((item) => (
-        <Link
+        <article
           key={item.id}
-          href={`/cases/${item.id}`}
-          className="rounded-xl border border-[#e6ded2] bg-white p-4 shadow-sm transition hover:shadow-md"
-          onFocus={() => {
-            router.prefetch(`/cases/${item.id}`);
-            warmCaseDetail(item.id);
-          }}
-          onMouseEnter={() => {
-            router.prefetch(`/cases/${item.id}`);
-            warmCaseDetail(item.id);
-          }}
+          className="flex flex-col rounded-xl border border-[#e6ded2] bg-white p-4 shadow-sm transition hover:shadow-md"
         >
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate text-sm font-medium text-[#111827]">
-                {getCustomerName(item)}
-              </div>
-              <div className="mt-1 truncate text-xs text-[#596579]">
-                {getInvoiceLabel(item)}
-              </div>
+          <Link
+            href={`/cases/${item.id}`}
+            className="block min-w-0 flex-1"
+            onFocus={() => {
+              router.prefetch(`/cases/${item.id}`);
+              warmCaseDetail(item.id);
+            }}
+            onMouseEnter={() => {
+              router.prefetch(`/cases/${item.id}`);
+              warmCaseDetail(item.id);
+            }}
+          >
+            <div className="truncate text-sm font-medium text-[#111827]">
+              {getCustomerName(item)}
             </div>
+            <div className="mt-1 truncate text-xs text-[#596579]">
+              {getInvoiceLabel(item)}
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[#596579]">
+              <ApprovalPill item={item} />
+              <ReconciliationText item={item} />
+              <span>{item.documentCount} docs</span>
+              <span>{formatDate(item.createdAt)}</span>
+            </div>
+          </Link>
+          <div className="mt-3 flex items-center justify-between border-t border-[#eee8df] pt-3">
+            <QuickView item={item} />
             <button
               type="button"
               className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
               aria-label="Move to recycle bin"
               disabled={disabled}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onDelete(item);
-              }}
+              onClick={() => onDelete(item)}
             >
               <Trash2 className="h-4 w-4" />
             </button>
           </div>
-
-          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[#596579]">
-            <ApprovalPill item={item} />
-            <ReconciliationText item={item} />
-            <span>{item.documentCount} docs</span>
-            <span>{formatDate(item.createdAt)}</span>
-          </div>
-        </Link>
+        </article>
       ))}
     </div>
   );
@@ -685,6 +761,7 @@ export function CasesPage() {
                           </TableCell>
                           <TableCell className="px-0 py-2 text-right">
                             <div className="flex items-center justify-end gap-2">
+                              <QuickView item={item} />
                               <Link
                                 href={`/cases/${item.id}`}
                                 className="rounded-md px-1.5 py-1 text-sm font-semibold text-[#111827] hover:bg-[#ebe4da]"

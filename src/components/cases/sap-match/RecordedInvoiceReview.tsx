@@ -33,6 +33,7 @@ export function RecordedInvoiceReview({
   onChoose,
   onUndo,
   postedByApp = false,
+  readOnly = false,
 }: {
   invoice: MatchInvoice;
   vendor: { cardCode: string; cardName: string } | null;
@@ -45,6 +46,7 @@ export function RecordedInvoiceReview({
   onUndo: (check: MatchCheck) => void;
   /** True when this app created the A/P invoice; false when SAP already had it. */
   postedByApp?: boolean;
+  readOnly?: boolean;
 }) {
   const recorded = result.existingInvoice!;
   const evidence = recorded.evidence;
@@ -88,15 +90,17 @@ export function RecordedInvoiceReview({
               SAP {env}
             </span>
             <span>Checked {matchTimestamp(result.checkedAt)}</span>
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 px-2.5 text-[11px]"
-              disabled={busy}
-              onClick={onRefresh}
-            >
-              <RefreshCw className="h-3 w-3" /> Re-check
-            </Button>
+            {!readOnly && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 px-2.5 text-[11px]"
+                disabled={busy}
+                onClick={onRefresh}
+              >
+                <RefreshCw className="h-3 w-3" /> Re-check
+              </Button>
+            )}
           </div>
         </div>
         <p className="text-[12px] leading-5 text-[#3d3530]">
@@ -152,7 +156,7 @@ export function RecordedInvoiceReview({
           {error}
         </p>
       ) : null}
-      {duplicate && !duplicate.decision && !closed ? (
+      {!readOnly && duplicate && !duplicate.decision && !closed ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e0d8cc] bg-[#faf8f4] px-4 py-3">
           <div className="min-w-0">
             <p className="text-[12px] font-semibold text-[#111827]">
@@ -173,7 +177,7 @@ export function RecordedInvoiceReview({
       ) : duplicate ? (
         <CheckBlock
           check={duplicate}
-          locked={false}
+          locked={readOnly}
           busy={busy}
           onChoose={(choice, reason) => onChoose(duplicate, choice, reason)}
           onUndo={() => onUndo(duplicate)}

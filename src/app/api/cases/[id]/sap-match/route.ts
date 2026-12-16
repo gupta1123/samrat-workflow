@@ -128,15 +128,26 @@ export async function GET(request: Request, context: Context) {
       };
     }
     try {
-      const force = new URL(request.url).searchParams.get("refresh") === "1";
+      const params = new URL(request.url).searchParams;
+      const preview = params.get("preview") === "1";
+      const force = !preview && params.get("refresh") === "1";
       let job = await readSapMatchJob(db, user, id);
       if (
         !job ||
         force ||
         (job.status === "succeeded" &&
           !isSapMatchForEnvironment(job.result, sapEnv))
-      )
+      ) {
+        // A list preview must never create a job or show a different company's match.
+        if (preview) {
+          return {
+            ...base,
+            available: false,
+            reason: "No saved match yet. Open SAP Draft to check this case.",
+          };
+        }
         job = await enqueueSapMatch(db, user, id, Boolean(job));
+      }
       const matchJob = {
         status: job.status,
         stage: job.stage,

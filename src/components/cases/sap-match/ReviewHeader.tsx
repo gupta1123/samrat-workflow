@@ -348,7 +348,7 @@ export function ReviewHeader({
   /** Set once a draft is saved; replaces the re-check button. */
   savedLabel?: string | null;
   busy: boolean;
-  onRefresh: () => void;
+  onRefresh?: () => void;
   /** Opens the receipts drawer for a line; the Receipts tile calls it. */
   onOpenReceipts?: (lineIndex: number) => void;
   /** Extra evidence shown at the bottom of a tile's detail panel. */
@@ -380,8 +380,10 @@ export function ReviewHeader({
           <span className="rounded-md bg-[#fdf1dc] px-2 py-1 text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#8a5207]">
             SAP {env === "live" ? "Production" : "Test"}
           </span>
-          {savedLabel ? (
-            <span className="text-[11px] text-[#6b5d50]">{savedLabel}</span>
+          {savedLabel || !onRefresh ? (
+            <span className="text-[11px] text-[#6b5d50]">
+              {savedLabel ?? matchTimestamp(checkedAt)}
+            </span>
           ) : (
             <Button
               size="sm"
@@ -400,11 +402,13 @@ export function ReviewHeader({
         </div>
       </section>
 
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+      <div
+        className={`grid grid-cols-2 gap-2.5 ${onRefresh ? "lg:grid-cols-4" : ""}`}
+      >
         {tiles.map((tile) => (
           <TileButton
             key={tile.key}
-            tile={tile}
+            tile={onOpenReceipts ? tile : { ...tile, opens: undefined }}
             open={open === tile.key}
             onToggle={() =>
               tile.opens !== undefined
@@ -420,13 +424,15 @@ export function ReviewHeader({
           className="relative mt-1.5 grid rounded-[10px] bg-[#efeae1] py-1 sm:grid-cols-2"
           data-tile={index}
         >
-          <span
-            aria-hidden="true"
-            style={{
-              left: `calc((100% - 30px) / 4 * ${index + 0.5} + 10px * ${index} - 5px)`,
-            }}
-            className="absolute -top-[5px] hidden h-2.5 w-2.5 rotate-45 rounded-tl-sm bg-[#efeae1] lg:block"
-          />
+          {onRefresh && (
+            <span
+              aria-hidden="true"
+              style={{
+                left: `calc((100% - 30px) / 4 * ${index + 0.5} + 10px * ${index} - 5px)`,
+              }}
+              className="absolute -top-[5px] hidden h-2.5 w-2.5 rotate-45 rounded-tl-sm bg-[#efeae1] lg:block"
+            />
+          )}
           {(["invoice", "sap"] as const).map((side) => (
             <div
               key={side}
