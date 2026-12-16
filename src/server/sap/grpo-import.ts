@@ -54,6 +54,7 @@ export async function grpoUploadStates(
   company: string,
   records: Pick<SapInspectorRecord, "docEntry">[],
   environment: SapEnvironment = readSapEnvironment(),
+  includeSummary = false,
 ) {
   const entries = records
     .map((r) => r.docEntry)
@@ -79,9 +80,9 @@ export async function grpoUploadStates(
     .in("id", [...new Set(events.data.map((e) => e.case_id))]);
   dbCheck(cases.error);
   if (!cases.data?.length) return states;
-  // Both queries are scoped to the same already owner-checked cases.
+  // These queries are scoped to the same already owner-checked cases.
   const ids = cases.data.map((c) => c.id);
-  const [files, postings] = await Promise.all([
+  const [files, postings, jobs] = await Promise.all([
     db
       .from("packet_case_files")
       .select("case_id,content_sha256")
@@ -95,6 +96,16 @@ export async function grpoUploadStates(
       .eq("kind", "AP")
       .eq("sap_env", environment)
       .in("case_id", ids),
+    // Read just the saved match summary for the list, never the SAP evidence.
+    includeSummary
+      ? db
+          .from("sap_match_jobs")
+          .select(
+            "case_id,status,env:result->>sapEnv,available:result->>available,matchStatus:result->result->>status,card:result->result->payload->>cardCode,total:result->invoice->>total,currency:result->invoice->>currency",
+          )
+          .eq("owner_user_id", user)
+          .in("case_id", ids)
+      : null,
   ]);
   dbCheck(files.error);
   for (const event of events.data) {
@@ -140,7 +151,23 @@ export async function grpoUploadStates(
   const byCase = new Map(
     postings.data?.map((posting) => [posting.case_id, posting]),
   );
+  const summaries = new Map(jobs?.data?.map((job) => [job.case_id, job]));
   for (const state of linked) {
+    const job = summaries.get(state.caseId);
+    if (job && ["queued", "running"].includes(job.status)) {
+      state.match = { state: "working", amount: null, currency: null };
+    } else if (job && (job.env ?? "test") === environment) {
+      const valid = job.status === "succeeded" && job.available === "true";
+      state.match = {
+        state:
+          valid && job.matchStatus === "ready" && job.card ? "ready" : "review",
+        amount:
+          valid && job.total && Number.isFinite(Number(job.total))
+            ? Number(job.total)
+            : null,
+        currency: valid ? job.currency : null,
+      };
+    }
     const posting = byCase.get(state.caseId);
     if (posting?.draftSubmissionPending === "true") continue;
     if (!posting || ["failed", "blocked"].includes(posting.status)) {

@@ -83,6 +83,8 @@ export async function GET(request: Request) {
         user,
         company,
         snapshot.records,
+        environment,
+        true,
       );
       return {
         ...overlayLiveUploadsOnGrpoSnapshot(snapshot, states),
@@ -114,10 +116,24 @@ export async function GET(request: Request) {
         if (tab === "all") {
           records.push(...basic);
           nextCursor = page.nextCursor;
-          allPageUploads = grpoUploadStates(db, user, company, basic);
+          allPageUploads = grpoUploadStates(
+            db,
+            user,
+            company,
+            basic,
+            environment,
+            true,
+          );
           break;
         }
-        const states = await grpoUploadStates(db, user, company, basic);
+        const states = await grpoUploadStates(
+          db,
+          user,
+          company,
+          basic,
+          environment,
+          true,
+        );
         let consumed = 0;
         for (const record of basic) {
           consumed++;

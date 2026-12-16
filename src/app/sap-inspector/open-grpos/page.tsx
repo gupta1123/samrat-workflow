@@ -4,8 +4,7 @@ import { AppShell } from "@/components/dashboard/AppShell";
 import { useState } from "react";
 import { FtpInvoiceInbox } from "@/components/sap/FtpInvoiceInbox";
 import { OpenGrpoList } from "@/components/sap/OpenGrpoList";
-import Link from "next/link";
-import { FolderPlus } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
 
 export default function OpenGrpoInspectorPage() {
@@ -17,40 +16,23 @@ export default function OpenGrpoInspectorPage() {
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <h1 className="text-2xl font-semibold">Unbilled Receipts</h1>
-              <p className="mt-1 text-sm text-[#71675e]">
-                {view === "receipts"
-                  ? "Goods received with quantities still left to bill."
-                  : "Invoice PDFs from the client’s FTP inbox."}
-              </p>
             </div>
-            <Button
-              asChild
-              className="bg-[#6b3d20] text-white hover:bg-[#543019]"
-            >
-              <Link href="/workspace">
-                <FolderPlus className="h-4 w-4" />
-                Add Folder
-              </Link>
-            </Button>
-          </div>
-          <div
-            className="mt-6 flex flex-wrap gap-2 border-b border-[#ded5c9] pb-3"
-            aria-label="Unbilled receipts views"
-          >
-            <Button
-              variant={view === "receipts" ? "default" : "outline"}
-              aria-pressed={view === "receipts"}
-              onClick={() => setView("receipts")}
-            >
-              SAP Receipts
-            </Button>
-            <Button
-              variant={view === "invoices" ? "default" : "outline"}
-              aria-pressed={view === "invoices"}
-              onClick={() => setView("invoices")}
-            >
-              Non-Material Invoices
-            </Button>
+            <div className="flex gap-2" aria-label="Unbilled receipts views">
+              <Button
+                variant={view === "receipts" ? "default" : "outline"}
+                aria-pressed={view === "receipts"}
+                onClick={() => setView("receipts")}
+              >
+                Material receipts
+              </Button>
+              <Button
+                variant={view === "invoices" ? "default" : "outline"}
+                aria-pressed={view === "invoices"}
+                onClick={() => setView("invoices")}
+              >
+                Non-material invoices
+              </Button>
+            </div>
           </div>
           <div hidden={view !== "receipts"}>
             <OpenGrpoList visible={view === "receipts"} />

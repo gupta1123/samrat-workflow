@@ -22,15 +22,34 @@ import {
   enqueueCaseAnalysis,
   fetchCaseAnalysisStatus,
 } from "@/lib/case-persistence";
-import { ChevronRight, Loader2, RefreshCw, Search, Trash2 } from "lucide-react";
+import {
+  Ellipsis,
+  ChevronRight,
+  Loader2,
+  RefreshCw,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { CaseConfirmDialog } from "@/components/cases/CaseConfirmDialog";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { GrpoDraftBadge } from "@/components/sap/GrpoDraftBadge";
+import { CaseQuickView } from "@/components/cases/CaseQuickView";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import {
+  filters,
+  receiptStatus,
+  unitOf,
+  outstanding,
+  type ReceiptFilter,
+} from "@/lib/receipt-summary";
 import type { SapInspectorLine, SapInspectorRecord } from "@/lib/sap-inspector";
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 25;
 const sapTime = new Intl.DateTimeFormat("en-IN", {
   timeZone: "Asia/Kolkata",
   day: "numeric",
@@ -39,22 +58,19 @@ const sapTime = new Intl.DateTimeFormat("en-IN", {
   minute: "2-digit",
   second: "2-digit",
 });
-const AUTOMATIC_LABEL = {
-  waiting: "Waiting for automatic analysis",
-  case_exists: "Case already exists",
-  missing_invoice_reference: "Invoice reference missing in SAP",
-  unavailable: "Automatic status unavailable",
-} satisfies Record<GrpoAutomaticStatus, string>;
+const tones = {
+  all: "text-stone-700 bg-stone-100",
+  ready: "text-emerald-800 bg-emerald-50",
+  review: "text-amber-900 bg-amber-50",
+  working: "text-blue-800 bg-blue-50",
+  waiting: "text-rose-800 bg-rose-50",
+  done: "text-slate-700 bg-slate-100",
+};
 const number = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 6 });
 const money = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 });
 
 const qty = (value: number | null) =>
   value === null ? "—" : number.format(value);
-
-function unitOf(line: SapInspectorLine) {
-  const unit = line.raw.UoMCode ?? line.raw.MeasureUnit;
-  return typeof unit === "string" ? unit.trim() : "";
-}
 
 function itemName(line: SapInspectorLine, index: number) {
   return line.description || line.itemCode || `Item ${index + 1}`;
@@ -117,6 +133,9 @@ function matchesSearch(record: SapInspectorRecord, search: string) {
     record.vendorCode,
     record.vendorReference,
     record.comments,
+    ...refs.po,
+    ...(record.poReferences ?? []),
+    ...record.lines.flatMap((l) => [l.itemCode, l.description]),
     ...refs.invoice,
     ...refs.eWayBill,
     ...refs.lorryReceipt,
@@ -125,11 +144,7 @@ function matchesSearch(record: SapInspectorRecord, search: string) {
 
 const HEAD =
   "sticky top-0 z-10 bg-[#f3efe9] px-3 py-2.5 text-left text-xs font-semibold text-[#6b6157]";
-const CELL = "px-3 py-2.5 align-top";
-
-function Dash() {
-  return <span className="text-[#b5aa9d]">—</span>;
-}
+const CELL = "px-3 py-2.5 align-middle";
 
 function Quantity({
   value,
@@ -166,10 +181,13 @@ function MoreInfo({ record }: { record: SapInspectorRecord }) {
   ].filter(([, value]) => value) as Array<[string, string]>;
   return (
     <div className="space-y-4 px-3 py-4">
-      <table className="w-full max-w-xl text-sm">
+      <table className="w-full text-sm">
         <thead className="text-xs text-[#81766b]">
           <tr>
             <th className="pb-1.5 pr-3 text-left font-medium">Item</th>
+            <th className="text-left">PO no.</th>
+            <th className="text-right pr-3">Received</th>
+            <th className="text-right pr-3">Left to bill</th>
             <th className="pb-1.5 pr-3 text-right font-medium">GRPO rate</th>
             <th className="pb-1.5 text-right font-medium">PO rate</th>
           </tr>
@@ -184,7 +202,19 @@ function MoreInfo({ record }: { record: SapInspectorRecord }) {
                 : [currency, money.format(value)].join(" ").trim();
             return (
               <tr key={index} className="border-t border-[#ece6de]">
-                <td className="py-1.5 pr-3">{itemName(line, index)}</td>
+                <td className="py-1.5 pr-3">
+                  {itemName(line, index)}{" "}
+                  <span className="text-xs text-stone-500">
+                    {line.itemCode}
+                  </span>
+                </td>
+                <td>{line.linkedPoNumber ?? "—"}</td>
+                <td className="text-right pr-3">
+                  <Quantity value={line.quantity} line={line} />
+                </td>
+                <td className="text-right pr-3">
+                  <Quantity value={line.openQuantity} line={line} strong />
+                </td>
                 <td className="py-1.5 pr-3 text-right tabular-nums">
                   {rate(line.price)}
                 </td>
@@ -218,7 +248,6 @@ function MoreInfo({ record }: { record: SapInspectorRecord }) {
   );
 }
 
-/** One GRPO: shared columns span its item rows, quantities stay per item. */
 function GrpoRows({
   record,
   upload,
@@ -245,187 +274,173 @@ function GrpoRows({
   const [open, setOpen] = useState(false);
   const refs = referencesOf(record);
   const date = dateParts(record.date);
-  const span = Math.max(record.lines.length, 1);
-  const lines = record.lines.length ? record.lines : [null];
+  const status = receiptStatus(upload, existingDraft, automaticStatus, pdf);
+  const total = outstanding(record.lines);
+  const invoice = refs.invoice.join(", ") || record.vendorReference || "—";
+  const more = "mt-0.5 text-xs text-stone-600";
+  const retry =
+    upload &&
+    automaticStatus !== "waiting" &&
+    ["draft", "failed"].includes(upload.status);
+  const canDelete =
+    upload?.sapDraft?.status === "not_created" && status.group !== "done";
+  const reviewable =
+    upload && ["completed", "accepted", "rejected"].includes(upload.status);
   return (
-    <tbody className="border-t-2 border-[#e2dacf] first:border-t-0">
-      {lines.map((line, index) => {
-        const done = line !== null && line.openQuantity === 0;
-        return (
-          <tr
-            key={index}
-            className={`${index > 0 ? "border-t border-[#f0ebe3]" : ""} ${done ? "text-[#9a8f84]" : ""}`}
+    <tbody className="border-t border-[#e9e3da]">
+      <tr className={open ? "bg-[#faf6ee]" : "hover:bg-[#fcfaf6]"}>
+        <td className={CELL}>
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label={`${open ? "Hide" : "Show"} items for GRPO ${record.docNumber}`}
+            onClick={() => setOpen(!open)}
+            className="flex items-center gap-1 font-semibold text-[#6b3d20] hover:underline"
           >
-            {index === 0 ? (
-              <>
-                <td
-                  rowSpan={span}
-                  className={`${CELL} border-r border-[#f0ebe3]`}
-                >
-                  <button
-                    type="button"
-                    aria-expanded={open}
-                    aria-label={`${open ? "Hide" : "Show"} more about GRPO ${record.docNumber ?? ""}`}
-                    onClick={() => setOpen((value) => !value)}
-                    className="flex items-center gap-1 font-mono text-[15px] font-semibold text-[#6b3d20] hover:underline"
-                  >
-                    <ChevronRight
-                      className={`h-4 w-4 transition-transform ${open ? "rotate-90" : ""}`}
-                    />
-                    {record.docNumber ?? "—"}
-                  </button>
-                  {date ? (
-                    <div className="mt-0.5 pl-5 text-xs text-[#81766b]">
-                      {date.label}
-                      <span className="text-[#b5aa9d]"> · {date.age}</span>
-                    </div>
-                  ) : null}
-                </td>
-                <td rowSpan={span} className={`${CELL} max-w-[240px]`}>
-                  <div className="break-words font-medium text-[#17130f]">
-                    {record.vendorName ?? "—"}
-                  </div>
-                  {record.vendorCode ? (
-                    <div className="font-mono text-xs text-[#81766b]">
-                      {record.vendorCode}
-                    </div>
-                  ) : null}
-                </td>
-                <td rowSpan={span} className={`${CELL} font-mono`}>
-                  {refs.invoice.length ? (
-                    refs.invoice.join(", ")
-                  ) : (
-                    <span className="font-sans text-xs text-amber-700">
-                      Not entered
-                    </span>
-                  )}
-                </td>
-                <td
-                  rowSpan={span}
-                  className={`${CELL} border-r border-[#f0ebe3] font-mono`}
-                >
-                  {refs.truck.length ? refs.truck.join(", ") : <Dash />}
-                </td>
-              </>
-            ) : null}
-            <td className={`${CELL} font-mono`}>
-              {line?.linkedPoNumber ?? <Dash />}
-            </td>
-            <td className={`${CELL} max-w-[300px]`}>
-              {line ? (
+            <ChevronRight className={`size-4 ${open ? "rotate-90" : ""}`} />
+            {record.docNumber ?? "—"}
+          </button>
+          <div className={more + " pl-5 whitespace-nowrap"} title={date?.label}>
+            {date?.label ?? "—"}
+          </div>
+        </td>
+        <td className={CELL + " max-w-[240px]"}>
+          <div className="font-medium break-words">
+            {record.vendorName ?? "—"}
+          </div>
+          <div className={more}>{record.vendorCode}</div>
+        </td>
+        <td className={CELL + " max-w-[190px] break-words"}>
+          {invoice}
+          <div className={more}>{refs.truck.join(", ") || "—"}</div>
+        </td>
+        <td className={CELL + " max-w-[175px] break-words"}>
+          {refs.po.join(", ") || record.poReferences?.join(", ") || "—"}
+          <div className={more}>
+            {record.lines.length === 1
+              ? record.lines[0].itemCode || "1 item"
+              : record.lines.length + " items"}
+          </div>
+        </td>
+        <td className={CELL + " text-right font-semibold tabular-nums"}>
+          {total ? (
+            <>
+              {qty(total.value)}{" "}
+              <span className="text-xs font-normal">{total.unit}</span>
+            </>
+          ) : (
+            <button
+              className="text-xs underline"
+              onClick={() => setOpen(!open)}
+            >
+              {open ? "Hide items" : "See items"}
+            </button>
+          )}
+        </td>
+        <td className={CELL + " text-right whitespace-nowrap tabular-nums"}>
+          {upload?.match?.amount != null
+            ? (upload.match.currency === "INR"
+                ? "₹"
+                : upload.match.currency
+                  ? upload.match.currency + " "
+                  : "") + money.format(upload.match.amount)
+            : "—"}
+        </td>
+        <td className={CELL}>
+          <span
+            className={`inline-flex rounded-md px-2 py-1 text-xs font-medium ${tones[status.group]}`}
+          >
+            {status.label}
+          </span>
+          <div className={more + " pl-1"}>{date?.age}</div>
+        </td>
+        <td className={CELL}>
+          <div className="flex items-center justify-end gap-1 whitespace-nowrap text-xs font-medium text-[#6b3d20]">
+            {upload ? (
+              upload.deleted ? (
+                <Link href="/recycle-bin">Restore case</Link>
+              ) : (
                 <>
-                  <div className="break-words">{itemName(line, index)}</div>
-                  {line.itemCode && line.description ? (
-                    <div className="font-mono text-xs text-[#9a8f84]">
-                      {line.itemCode}
-                    </div>
-                  ) : null}
-                </>
-              ) : (
-                <Dash />
-              )}
-            </td>
-            <td className={`${CELL} text-right`}>
-              {line ? <Quantity value={line.quantity} line={line} /> : <Dash />}
-            </td>
-            <td className={`${CELL} text-right`}>
-              {line ? (
-                <Quantity
-                  value={line.openQuantity}
-                  line={line}
-                  strong={!done}
-                />
-              ) : (
-                <Dash />
-              )}
-            </td>
-            {index === 0 ? (
-              <td rowSpan={span} className={`${CELL} min-w-[185px]`}>
-                {upload ? (
-                  <div className="space-y-2">
-                    <GrpoDraftBadge draft={upload.sapDraft} />
-                    <p className="text-xs text-[#81766b]">
-                      {upload.deleted
-                        ? "In Recycle Bin"
-                        : upload.status === "processing"
-                          ? "Analysis queued / running"
-                          : automaticStatus === "waiting"
-                            ? AUTOMATIC_LABEL.waiting
-                            : upload.status}
-                    </p>
-                    <Link
-                      className="font-medium text-[#6b3d20] underline"
-                      href={
-                        upload.deleted
-                          ? "/recycle-bin"
-                          : `/cases/${upload.caseId}`
-                      }
+                  {reviewable ? (
+                    <CaseQuickView caseId={upload.caseId} reviewable>
+                      <div>
+                        <p className="font-semibold text-lg">
+                          {record.vendorName}
+                        </p>
+                        Invoice {invoice} · GRPO {record.docNumber} ·{" "}
+                        {status.label}
+                      </div>
+                    </CaseQuickView>
+                  ) : retry ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={onRetry}
                     >
-                      {upload.deleted ? "Restore case" : "Open case"}
+                      {upload.status === "failed"
+                        ? "Retry analysis"
+                        : "Start analysis"}
+                    </Button>
+                  ) : (
+                    <Link prefetch={false} href={`/cases/${upload.caseId}`}>
+                      Open case
                     </Link>
-                    {!upload.deleted &&
-                    upload.sapDraft?.status === "not_created" ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 px-2 text-xs text-rose-700 hover:bg-rose-50 hover:text-rose-800"
-                        disabled={busy || upload.status === "processing"}
-                        title={
-                          upload.status === "processing"
-                            ? "Wait for analysis to finish before deleting."
-                            : undefined
-                        }
-                        onClick={onDelete}
+                  )}
+                  <Popover>
+                    <PopoverTrigger
+                      aria-label={`More actions for GRPO ${record.docNumber}`}
+                      className="p-2 rounded-md hover:bg-stone-100"
+                    >
+                      <Ellipsis className="size-4" />
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-44 p-1 text-sm">
+                      <Link
+                        className="block p-2 hover:bg-stone-50"
+                        prefetch={false}
+                        href={`/cases/${upload.caseId}`}
                       >
-                        <Trash2 className="h-3.5 w-3.5" /> Delete case
-                      </Button>
-                    ) : null}
-                    {!upload.deleted &&
-                    automaticStatus !== "waiting" &&
-                    ["draft", "failed"].includes(upload.status) ? (
-                      <Button
-                        disabled={busy}
-                        onClick={onRetry}
-                        variant="outline"
-                        className="h-8 text-xs"
-                      >
-                        Start analysis
-                      </Button>
-                    ) : null}
-                  </div>
-                ) : existingDraft?.status === "created" ||
-                  existingDraft?.status === "posted" ? (
-                  <GrpoDraftBadge draft={existingDraft} existing />
-                ) : automaticStatus || pdf?.status !== "available" ? (
-                  <span className="inline-flex rounded-full bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800">
-                    {automaticStatus
-                      ? AUTOMATIC_LABEL[automaticStatus]
-                      : pdf?.status === "missing"
-                        ? "No PDF attached"
-                        : "PDF check unavailable"}
-                  </span>
-                ) : (
-                  <Button
-                    disabled={busy}
-                    onClick={onImport}
-                    variant="outline"
-                    className="h-auto whitespace-normal py-2 text-xs"
-                  >
-                    {progress ?? "Download & analyze"}
-                  </Button>
-                )}
-              </td>
-            ) : null}
-          </tr>
-        );
-      })}
-      {open ? (
-        <tr className="border-t border-[#f0ebe3] bg-[#fbfaf8]">
-          <td colSpan={9} className="p-0">
+                        Open case
+                      </Link>
+                      {canDelete && (
+                        <Button
+                          variant="ghost"
+                          className="justify-start text-rose-700 w-full px-2"
+                          disabled={busy || upload.status === "processing"}
+                          onClick={onDelete}
+                        >
+                          <Trash2 className="size-4" />
+                          Delete case
+                        </Button>
+                      )}
+                    </PopoverContent>
+                  </Popover>
+                </>
+              )
+            ) : status.group !== "done" &&
+              !automaticStatus &&
+              pdf?.status === "available" ? (
+              <Button
+                disabled={busy}
+                variant="outline"
+                size="sm"
+                onClick={onImport}
+              >
+                {progress ?? "Download & analyze"}
+              </Button>
+            ) : (
+              <span className="text-stone-500">—</span>
+            )}
+          </div>
+        </td>
+      </tr>
+      {open && (
+        <tr className="bg-[#fbfaf8]">
+          <td colSpan={8}>
             <MoreInfo record={record} />
           </td>
         </tr>
-      ) : null}
+      )}
     </tbody>
   );
 }
@@ -435,7 +450,7 @@ function SkeletonRows() {
     <tbody>
       {[0, 1, 2, 3, 4].map((row) => (
         <tr key={row} className="border-t border-[#f0ebe3]">
-          {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((cell) => (
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((cell) => (
             <td key={cell} className={CELL}>
               <Skeleton className="h-4 w-full max-w-[120px]" />
             </td>
@@ -456,7 +471,10 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [loadedCount, setLoadedCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"no" | "yes">("no");
+  const [tab, setTab] = useState<"no" | "yes" | "all">("all");
+  const [group, setGroup] = useState<ReceiptFilter>("all");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [busyEntry, setBusyEntry] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -494,8 +512,9 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
       setBusyEntry(null);
     }
   };
-  const changeTab = (next: "no" | "yes") => {
+  const changeTab = (next: typeof tab) => {
     setTab(next);
+    setGroup("all");
     setPage(0);
   };
   const importReceipt = async (entry: string) => {
@@ -599,19 +618,42 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
   const displayed = data ?? partial;
   const initialLoading = loading && !data;
   const search = text.trim().toLowerCase();
-  const stillOpen = useMemo(
-    () =>
-      displayed?.records.filter(
-        (record) =>
-          Boolean(displayed.uploads[String(record.docEntry)]) ===
-            (tab === "yes") &&
-          record.lines.some(
+  const { stillOpen, counts } = useMemo(() => {
+    const counts = {
+      all: 0,
+      ready: 0,
+      review: 0,
+      working: 0,
+      waiting: 0,
+      done: 0,
+    };
+    const stillOpen =
+      displayed?.records.filter((record) => {
+        const key = String(record.docEntry);
+        const upload = displayed.uploads[key];
+        const day = record.date?.slice(0, 10);
+        if (
+          (tab !== "all" && Boolean(upload) !== (tab === "yes")) ||
+          (from && (!day || day < from)) ||
+          (to && (!day || day > to)) ||
+          !record.lines.some(
             (line) => isOpen(line) || line.openQuantity === null,
-          ) &&
-          matchesSearch(record, search),
-      ) ?? [],
-    [displayed, search, tab],
-  );
+          ) ||
+          !matchesSearch(record, search)
+        )
+          return false;
+        const status = receiptStatus(
+          upload,
+          displayed.drafts?.[key],
+          displayed.automaticStatuses?.[key],
+          displayed.pdfs?.[key],
+        );
+        counts.all++;
+        counts[status.group]++;
+        return group === "all" || status.group === group;
+      }) ?? [];
+    return { stillOpen, counts };
+  }, [displayed, tab, from, to, search, group]);
   const pageCount = Math.ceil(stillOpen.length / PAGE_SIZE);
   const currentPage = Math.min(page, Math.max(0, pageCount - 1));
   const firstRow = currentPage * PAGE_SIZE;
@@ -621,7 +663,7 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
   );
 
   useEffect(() => {
-    if (!visible || !data || tab !== "yes" || loading) return;
+    if (!visible || !data || tab === "no" || loading) return;
     const caseIds = new Set(
       visibleReceipts.flatMap((receipt) => {
         const upload = data.uploads[String(receipt.docEntry)];
@@ -669,27 +711,25 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
   }, [data, tab, loading, visibleReceipts, visible]);
 
   return (
-    <section className="mt-6">
-      <div
-        role="tablist"
-        aria-label="GRPO upload status"
-        className="mb-4 flex gap-2 border-b border-[#e2dacf] pb-3"
-      >
-        {(
-          [
-            ["yes", "Uploaded"],
-            ["no", "Not uploaded"],
-          ] as const
-        ).map(([value, label]) => (
+    <section className="mt-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 mb-3">
+        {(Object.keys(filters) as ReceiptFilter[]).map((key) => (
           <button
+            key={key}
             type="button"
-            role="tab"
-            aria-selected={tab === value}
-            key={value}
-            onClick={() => changeTab(value)}
-            className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === value ? "bg-[#6b3d20] text-white" : "bg-white text-[#6b3d20]"}`}
+            aria-pressed={group === key}
+            onClick={() => {
+              setGroup(key);
+              setPage(0);
+            }}
+            className={`flex items-center justify-between gap-1 rounded-xl border px-3 py-3 text-left text-sm font-medium ${group === key ? "bg-[#452817] border-[#452817] text-white" : "bg-white border-[#ded5c9] hover:border-[#865f44]"}`}
           >
-            {label}
+            {filters[key]}
+            <span
+              className={`rounded-md px-2 py-0.5 tabular-nums font-semibold ${group === key ? "bg-white/15" : tones[key]}`}
+            >
+              {displayed ? counts[key] : "—"}
+            </span>
           </button>
         ))}
       </div>
@@ -723,7 +763,7 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
           <Search className="h-4 w-4 shrink-0 text-[#9a8f84]" />
           <input
             aria-label="Search unbilled receipts"
-            placeholder="Search supplier, invoice, truck or GRPO no."
+            placeholder="Supplier, invoice, truck, GRPO, PO or item"
             maxLength={100}
             value={text}
             onChange={(event) => {
@@ -733,6 +773,54 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[#9a8f84]"
           />
         </label>
+        <select
+          aria-label="Upload status"
+          className="border rounded-lg bg-white text-sm h-10 px-2"
+          value={tab}
+          onChange={(e) => changeTab(e.target.value as typeof tab)}
+        >
+          <option value="all">All uploads</option>
+          <option value="yes">Uploaded</option>
+          <option value="no">Not uploaded</option>
+        </select>
+        <div className="flex items-center gap-1 text-xs text-stone-600">
+          <input
+            type="date"
+            className="rounded-lg border bg-white p-2 h-10"
+            aria-label="Receipt date from"
+            max={to}
+            value={from}
+            onChange={(e) => {
+              setFrom(e.target.value);
+              setPage(0);
+            }}
+          />
+          to
+          <input
+            type="date"
+            className="rounded-lg border bg-white p-2 h-10"
+            aria-label="Receipt date to"
+            min={from}
+            value={to}
+            onChange={(e) => {
+              setTo(e.target.value);
+              setPage(0);
+            }}
+          />
+        </div>
+        {(text || from || to || tab !== "all" || group !== "all") && (
+          <button
+            className="text-xs underline"
+            onClick={() => {
+              setText("");
+              setFrom("");
+              setTo("");
+              changeTab("all");
+            }}
+          >
+            Reset
+          </button>
+        )}
         <div
           role="status"
           className="flex flex-wrap items-center gap-2 text-xs text-[#71675e]"
@@ -789,7 +877,7 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
         </div>
       ) : null}
 
-      <div className="mt-4 overflow-x-auto rounded-xl border border-[#e2dacf] bg-white">
+      <div className="mt-3 max-h-[65vh] overflow-auto rounded-xl border border-[#e2dacf] bg-white">
         <table
           className="w-full min-w-[1000px] border-collapse text-sm"
           aria-busy={initialLoading && !visibleReceipts.length}
@@ -798,13 +886,12 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
             <tr>
               <th className={HEAD}>GRPO</th>
               <th className={HEAD}>Supplier</th>
-              <th className={HEAD}>Invoice no.</th>
-              <th className={`${HEAD} border-r border-[#e2dacf]`}>Truck</th>
-              <th className={HEAD}>PO no.</th>
-              <th className={HEAD}>Item</th>
-              <th className={`${HEAD} text-right`}>Received</th>
-              <th className={`${HEAD} text-right`}>Left to bill</th>
-              <th className={HEAD}>Case / action</th>
+              <th className={HEAD}>Invoice / Truck</th>
+              <th className={HEAD}>PO / Items</th>
+              <th className={HEAD + " text-right"}>Left to bill</th>
+              <th className={HEAD + " text-right"}>Invoice total</th>
+              <th className={HEAD}>Status / Age</th>
+              <th className={HEAD + " text-right"}>Action</th>
             </tr>
           </thead>
           {initialLoading && !visibleReceipts.length ? (
@@ -847,7 +934,7 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
         <p className="mt-10 text-center text-sm text-[#81766b]">
           {search
             ? "Nothing found. Try another word."
-            : "No unbilled receipts in this tab."}
+            : "No receipts match these filters."}
         </p>
       ) : null}
 

@@ -10,6 +10,11 @@ export type GrpoUploadState = {
   deleted: boolean;
   sapDraft?: GrpoSapDraftState;
   automatic?: boolean;
+  match?: {
+    state: "ready" | "working" | "review";
+    amount: number | null;
+    currency: string | null;
+  };
 };
 export type GrpoAutomaticStatus =
   "waiting" | "case_exists" | "missing_invoice_reference" | "unavailable";

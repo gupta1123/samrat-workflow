@@ -107,6 +107,7 @@ async function setup(t: TestContext, production = false) {
     events: [] as MockRow[],
     cases: [] as MockRow[],
     files: [] as MockRow[],
+    jobs: [] as MockRow[],
     postings: [] as MockRow[],
     ftpInvoices: [] as MockRow[],
     postingReads: [] as URLSearchParams[],
@@ -426,6 +427,13 @@ async function setup(t: TestContext, production = false) {
         state.postingReads.push(url.searchParams);
         if (state.failDraftRead)
           return Response.json({ message: "Unavailable" }, { status: 500 });
+      }
+      if (table === "sap_match_jobs") {
+        assert.equal(method, "GET");
+        assert.equal(url.searchParams.get("owner_user_id"), "eq." + owner);
+        return Response.json(
+          state.jobs.filter((r) => matches(r, url.searchParams)),
+        );
       }
       const rows =
         table === "storage_assets"
@@ -871,6 +879,41 @@ async function draftStatusFixture(t: TestContext) {
     ]);
   return { ...result, posting, read };
 }
+
+test("receipt summaries use saved results only in the active SAP environment", async (t) => {
+  const { state, posting } = await draftStatusFixture(t);
+  const job = {
+    case_id: posting.case_id,
+    owner_user_id: owner,
+    status: "succeeded",
+    available: "true",
+    env: "test",
+    matchStatus: "ready",
+    card: "A",
+    total: "123.45",
+    currency: "INR",
+  };
+  state.jobs.push(job);
+  const read = async () =>
+    (
+      await grpoUploadStates(
+        createSupabaseAdminClient(),
+        owner,
+        "COMPANY",
+        [{ docEntry: "42" }],
+        "test",
+        true,
+      )
+    )[42].match;
+  assert.deepEqual(await read(), {
+    state: "ready",
+    amount: 123.45,
+    currency: "INR",
+  });
+  job.env = "live";
+  assert.equal(await read(), undefined);
+  assert.equal(state.sapWrites.length, 0);
+});
 
 test("uploaded API reports the confirmed SAP draft and number, separately from case status", async (t) => {
   const { state, posting, read } = await draftStatusFixture(t);
