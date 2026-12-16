@@ -49,6 +49,7 @@ import {
 } from "@/components/cases/ExtractedFieldsPanel";
 import { PdfEvidencePreview } from "@/components/cases/PdfEvidencePreview";
 import { loadPdfPreviewRuntime, pdfPreviewPage } from "@/lib/pdf-preview";
+import type { PDFWorker } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { PacketIntelligencePanel } from "@/components/cases/PacketIntelligencePanel";
 import { ShipmentBatchPanel } from "@/components/cases/ShipmentBatchPanel";
 import styles from "@/components/cases/CaseDetailPage.module.css";
@@ -1412,6 +1413,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
     null,
   );
   const desktopWorkspaceRef = useRef<HTMLDivElement | null>(null);
+  const pdfWorkerRef = useRef<PDFWorker | null>(null);
   const paneResizeStartRef = useRef<{
     pointerX: number;
     paneWidth: number;
@@ -1576,7 +1578,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
   );
 
   const activeDocument = useMemo(() => {
-    if (!detail || !activeDocumentId) return null;
+    if (!detail) return null;
     return (
       detail.documents.find((document) => document.id === activeDocumentId) ??
       displayDocuments[0] ??
@@ -2039,6 +2041,32 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
       activeDocument?.sourceHint,
   );
   const activeDocumentSourcePage = getDocumentSourcePage(activeDocument);
+  const needsPdfWorker = Boolean(rawActiveFileUrl) && !activeSourceIsImage;
+
+  // Start the renderer during the verified download and reuse it across PDFs
+  // in this case. PDF.js leaves externally provided workers to their owner.
+  useEffect(() => {
+    if (!needsPdfWorker) return;
+    let disposed = false;
+    void loadPdfPreviewRuntime()
+      .then((pdfjs) => {
+        if (disposed) return;
+        const worker = new pdfjs.PDFWorker();
+        pdfWorkerRef.current = worker;
+        void worker.promise.catch(() => {
+          if (pdfWorkerRef.current === worker) pdfWorkerRef.current = null;
+          worker.destroy();
+        });
+      })
+      .catch(() => {
+        // The viewer can still initialize its own worker on demand.
+      });
+    return () => {
+      disposed = true;
+      pdfWorkerRef.current?.destroy();
+      pdfWorkerRef.current = null;
+    };
+  }, [caseId, needsPdfWorker]);
   const activePdfPage = pdfPreviewPage(
     previewPdfPage,
     activeDocumentSourcePage,
@@ -2824,6 +2852,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
         <div className={styles.redesignPdfPreview}>
           <PdfEvidencePreview
             url={activeFileUrl}
+            workerRef={pdfWorkerRef}
             pageNumber={activePdfPage}
             zoom={previewZoom}
             highlightText={previewFocus?.query}
@@ -2852,10 +2881,12 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
             ? "Loading source preview…"
             : "Preview unavailable"}
         </strong>
-        <span>
-          {previewUrlError ||
-            "The source file could not be opened for this document."}
-        </span>
+        {!isPreviewUrlLoading && (
+          <span>
+            {previewUrlError ||
+              "The source file could not be opened for this document."}
+          </span>
+        )}
       </div>
     );
 
@@ -3669,6 +3700,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
                 ) : (
                   <PdfEvidencePreview
                     url={activeFileUrl}
+                    workerRef={pdfWorkerRef}
                     pageNumber={activePdfPage}
                     zoom={previewZoom}
                     highlightText={previewFocus?.query}

@@ -73,6 +73,7 @@ function setup(t: TestContext) {
   const logs: string[] = [];
   const browser: Array<{ path: string; method: string; size: number }> = [];
   let visibleOwner = owner;
+  let caseDeleted = false;
   let preview: Record<string, unknown> | null = null;
   let failPart = -1;
   let losePartResponse = -1;
@@ -125,20 +126,24 @@ function setup(t: TestContext) {
               `eq.${a.owner_user_id}` === url.searchParams.get("owner_user_id"),
           ),
         );
-      if (url.pathname === "/rest/v1/packet_cases")
-        return Response.json(
-          url.searchParams.get("owner_user_id") === `eq.${owner}`
-            ? [{ id: caseId, owner_user_id: owner }]
-            : [],
-        );
-      if (url.pathname === "/rest/v1/packet_case_files")
+      if (url.pathname === "/rest/v1/packet_case_files") {
+        const joined = url.searchParams
+          .get("select")
+          ?.includes("packet_cases!inner(");
+        const ownerFilter = url.searchParams.get("packet_cases.owner_user_id");
+        const excludeDeleted =
+          url.searchParams.get("packet_cases.deleted_at") === "is.null";
         return Response.json(
           preview &&
+            (!joined ||
+              ((!ownerFilter || ownerFilter === "eq." + owner) &&
+                (!excludeDeleted || !caseDeleted))) &&
             url.searchParams.get("id") === `eq.${fileId}` &&
             url.searchParams.get("case_id") === `eq.${caseId}`
             ? [preview]
             : [],
         );
+      }
       const info = "/storage/v1/object/info/packet-files/";
       const object = "/storage/v1/object/packet-files";
       if (url.pathname.startsWith(info)) {
@@ -256,6 +261,9 @@ function setup(t: TestContext) {
     deps,
     setOwner: (value: string) => {
       visibleOwner = value;
+    },
+    recycleCase: () => {
+      caseDeleted = true;
     },
     setFailPart: (n: number) => {
       failPart = n;
@@ -420,6 +428,24 @@ test("another account cannot inspect, write, finalize, or preview someone else's
   );
   assert.equal(preview.status, 404);
   assert.equal(f.objects.size, 1);
+});
+
+test("recycling a case revokes the next PDF range even after a successful read", async (t) => {
+  const f = setup(t);
+  const bytes = Buffer.from("%PDF-source");
+  await uploadFileThroughWebsite(
+    new File([bytes], "source.pdf"),
+    digest(bytes),
+    f.deps,
+  );
+  f.attach(f.assets[0]);
+  const url = "/api/cases/" + caseId + "/files?fileId=" + fileId + "&content=1";
+  const read = (range: string) =>
+    f.deps.fetcher(url, { headers: { Range: range } });
+  assert.equal((await read("bytes=0-3")).status, 206);
+  f.recycleCase();
+  assert.equal((await read("bytes=4-7")).status, 404);
+  assert.equal((await f.deps.fetcher(url + "&info=1")).status, 404);
 });
 
 test("oversized chunks, invalid indexes, changed chunk bytes, and expired reservations are rejected", async (t) => {

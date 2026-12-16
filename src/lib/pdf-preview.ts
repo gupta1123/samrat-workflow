@@ -12,9 +12,14 @@ export function pdfPreviewPage(
 let runtime:
   Promise<typeof import("pdfjs-dist/legacy/build/pdf.mjs")> | undefined;
 export function loadPdfPreviewRuntime() {
-  runtime ??= import("pdfjs-dist/legacy/build/pdf.mjs").catch((error) => {
-    runtime = undefined;
-    throw error;
-  });
+  runtime ??= import("pdfjs-dist/legacy/build/pdf.mjs")
+    .then((pdfjs) => {
+      pdfjs.GlobalWorkerOptions.workerSrc ||= "/pdfjs/pdf.worker.min.mjs";
+      return pdfjs;
+    })
+    .catch((error) => {
+      runtime = undefined;
+      throw error;
+    });
   return runtime;
 }

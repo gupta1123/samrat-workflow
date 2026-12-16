@@ -8,13 +8,17 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
-import type { PDFDocumentProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
+import type {
+  PDFDocumentProxy,
+  PDFWorker,
+} from "pdfjs-dist/legacy/build/pdf.mjs";
 import { loadPdfPreviewRuntime } from "@/lib/pdf-preview";
 
 import styles from "./PdfEvidencePreview.module.css";
 
 type PdfEvidencePreviewProps = {
   url: string;
+  workerRef?: React.RefObject<PDFWorker | null>;
   pageNumber: number;
   zoom: number;
   highlightText?: string | null;
@@ -185,6 +189,7 @@ function readPdfTextItems(items: unknown[]): PdfTextItem[] {
 
 export function PdfEvidencePreview({
   url,
+  workerRef,
   pageNumber,
   zoom,
   highlightText,
@@ -326,11 +331,11 @@ export function PdfEvidencePreview({
     void (async () => {
       try {
         const pdfjs = await loadPdfPreviewRuntime();
-        if (!pdfjs.GlobalWorkerOptions.workerSrc) {
-          pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.min.mjs";
-        }
-
-        const nextLoadingTask = pdfjs.getDocument({ url });
+        if (cancelled) return;
+        const nextLoadingTask = pdfjs.getDocument({
+          url,
+          worker: workerRef?.current ?? undefined,
+        });
         loadingTask = nextLoadingTask;
         const pdf = await nextLoadingTask.promise;
         if (cancelled) return;
@@ -354,7 +359,7 @@ export function PdfEvidencePreview({
       pdfDocumentRef.current = null;
       void loadingTask?.destroy?.();
     };
-  }, [url]);
+  }, [url, workerRef]);
 
   const availableWidth = availableSize.width;
   const availableHeight = availableSize.height;

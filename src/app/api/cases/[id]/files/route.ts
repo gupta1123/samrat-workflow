@@ -23,19 +23,22 @@ type Context = { params: Promise<{ id: string }> };
 export async function GET(request: Request, context: Context) {
   return fileTransferRequest(request, "document", async (db, user) => {
     const { id } = await context.params;
-    await ownedCase(db, user, id);
     const search = new URL(request.url).searchParams;
     const fileId = search.get("fileId");
     if (!fileId) {
       throw new ApiError("File not found.", 404);
     }
+    // Each byte range must still belong to an active case owned by this user.
+    // Check that in the file lookup without downloading the case's processing data.
     const fileResult = await db
       .from("packet_case_files")
       .select(
-        "id, original_name, storage_bucket, storage_path, mime_type, size_bytes, content_sha256",
+        "id, original_name, storage_bucket, storage_path, mime_type, size_bytes, content_sha256, packet_cases!inner(id)",
       )
       .eq("id", uuid(fileId))
       .eq("case_id", uuid(id))
+      .eq("packet_cases.owner_user_id", user)
+      .is("packet_cases.deleted_at", null)
       .maybeSingle();
     dbCheck(fileResult.error);
     if (!fileResult.data) throw new ApiError("File not found.", 404);
