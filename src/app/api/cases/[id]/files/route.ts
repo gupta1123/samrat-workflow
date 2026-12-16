@@ -17,6 +17,7 @@ import {
 } from "@/lib/file-transfer";
 import { fileTransferRequest } from "@/server/file-transfer";
 import { privateFileContent } from "@/server/file-content";
+import { pagePreviewResponse, previewPaths } from "@/server/pdf-page-preview";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -45,6 +46,13 @@ export async function GET(request: Request, context: Context) {
     const file = fileResult.data;
     if (file.storage_bucket && file.storage_bucket !== "packet-files")
       throw new ApiError("File not found.", 404);
+    if (search.has("previewPage"))
+      return pagePreviewResponse(
+        db,
+        file,
+        Number(search.get("previewPage")),
+        request.signal,
+      );
     if (search.get("info") === "1")
       return {
         fileId: file.id,
@@ -209,7 +217,9 @@ export async function DELETE(request: Request, context: Context) {
     dbCheck(fileDelete.error);
 
     if (file.storage_asset_id) {
-      await db.storage.from(bucket).remove([file.storage_path]);
+      await db.storage
+        .from(bucket)
+        .remove([file.storage_path, ...previewPaths(file.storage_path)]);
       const assetDelete = await db
         .from("storage_assets")
         .delete()

@@ -14,7 +14,10 @@ const verifiedBlobCache = new Map<
 >();
 const pendingBlobDownloads = new Map<string, Promise<Blob>>();
 
-function readCachedBlob(source: string, expectedSha256: string | null): Blob | null {
+function readCachedBlob(
+  source: string,
+  expectedSha256: string | null,
+): Blob | null {
   const entry = verifiedBlobCache.get(source);
   if (!entry) return null;
   if (
@@ -66,12 +69,15 @@ export function usePrivateDocumentUrl(
   const preloadedChunkSize = preloadedInfo?.chunkSize ?? null;
   const preloadedDownloadChunkSize = preloadedInfo?.downloadChunkSize ?? null;
 
+  const sourceKey =
+    source && preloadedSha ? `${source}#${preloadedSha}` : source;
+
   useEffect(() => {
     if (!source || !privateFile) return;
     const cached = readCachedBlob(source, preloadedSha);
     if (cached) {
       const objectUrl = URL.createObjectURL(cached);
-      setState({ source, url: objectUrl, error: null });
+      setState({ source: sourceKey, url: objectUrl, error: null });
       return () => {
         URL.revokeObjectURL(objectUrl);
       };
@@ -110,12 +116,12 @@ export function usePrivateDocumentUrl(
       .then((blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
-        setState({ source, url: objectUrl, error: null });
+        setState({ source: sourceKey, url: objectUrl, error: null });
       })
       .catch((error) => {
         if (!cancelled)
           setState({
-            source,
+            source: sourceKey,
             url: null,
             error:
               error instanceof Error
@@ -128,6 +134,7 @@ export function usePrivateDocumentUrl(
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [
+    sourceKey,
     source,
     privateFile,
     preloadedSize,
@@ -137,9 +144,10 @@ export function usePrivateDocumentUrl(
     preloadedDownloadChunkSize,
   ]);
   return {
-    url: privateFile ? (state.source === source ? state.url : null) : source,
-    error: privateFile && state.source === source ? state.error : null,
+    url: privateFile ? (state.source === sourceKey ? state.url : null) : source,
+    error: privateFile && state.source === sourceKey ? state.error : null,
     loading:
-      privateFile && (state.source !== source || (!state.url && !state.error)),
+      privateFile &&
+      (state.source !== sourceKey || (!state.url && !state.error)),
   };
 }

@@ -2042,6 +2042,15 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
   );
   const activeDocumentSourcePage = getDocumentSourcePage(activeDocument);
   const needsPdfWorker = Boolean(rawActiveFileUrl) && !activeSourceIsImage;
+  const quickSource =
+    rawActiveFileUrl?.startsWith("/api/cases/") &&
+    activePreviewFile?.mimeType === "application/pdf" &&
+    (activePreviewFile.sizeBytes ?? 0) >= 256 * 1024 &&
+    activePreviewFile.sha256
+      ? { path: rawActiveFileUrl, sha256: activePreviewFile.sha256 }
+      : null;
+  const previewKey = `${rawActiveFileUrl}:${activePreviewFile?.sha256}`;
+  const showPreview = activeFileUrl || (quickSource && privateDocument.loading);
 
   // Start the renderer during the verified download and reuse it across PDFs
   // in this case. PDF.js leaves externally provided workers to their owner.
@@ -2829,8 +2838,8 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
           }).format(new Date(lastPageReplacement.queuedAt))
         : "Correction";
 
-    const previewNode = activeFileUrl ? (
-      activeSourceIsImage ? (
+    const previewNode = showPreview ? (
+      activeSourceIsImage && activeFileUrl ? (
         <div className={styles.redesignPreviewScroller}>
           <div
             className={styles.redesignPreviewImageScale}
@@ -2851,6 +2860,8 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
       ) : (
         <div className={styles.redesignPdfPreview}>
           <PdfEvidencePreview
+            key={previewKey}
+            quickSource={quickSource}
             url={activeFileUrl}
             workerRef={pdfWorkerRef}
             pageNumber={activePdfPage}
@@ -3676,8 +3687,8 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
             </div>
 
             <div className={styles.viewerCanvas}>
-              {activeFileUrl ? (
-                activeSourceIsImage ? (
+              {showPreview ? (
+                activeSourceIsImage && activeFileUrl ? (
                   <div className={styles.previewScroller}>
                     <div className={styles.previewImageWrap}>
                       <div
@@ -3699,6 +3710,8 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
                   </div>
                 ) : (
                   <PdfEvidencePreview
+                    key={previewKey}
+                    quickSource={quickSource}
                     url={activeFileUrl}
                     workerRef={pdfWorkerRef}
                     pageNumber={activePdfPage}

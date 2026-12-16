@@ -4,6 +4,7 @@ import {
   sapEnvironmentLabel,
 } from "../src/server/sap/config";
 import { processCaseJob } from "../src/server/process-job";
+import { previewPaths } from "../src/server/pdf-page-preview";
 import { processSapMatchJob } from "../src/server/sap/match-job";
 import { refreshOpenGrpoSnapshot } from "../src/server/sap/open-grpo-snapshot";
 import { createSupabaseAdminClient } from "../src/server/supabase/admin";
@@ -86,10 +87,19 @@ async function cleanupOrphanUploads() {
   const assets = (data ?? []) as { id: string; storage_path: string }[];
   if (assets.length) {
     for (const asset of assets) await removeUploadParts(db, asset.storage_path);
-    const removed = await db.storage
-      .from("packet-files")
-      .remove(assets.map((asset) => asset.storage_path));
-    if (removed.error) throw removed.error;
+    for (let i = 0; i < assets.length; i += 20) {
+      const removed = await db.storage
+        .from("packet-files")
+        .remove(
+          assets
+            .slice(i, i + 20)
+            .flatMap(({ storage_path }) => [
+              storage_path,
+              ...previewPaths(storage_path),
+            ]),
+        );
+      if (removed.error) throw removed.error;
+    }
 
     const deleted = await db
       .from("storage_assets")

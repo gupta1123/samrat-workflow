@@ -36,6 +36,13 @@
   border-radius: 2px;
   box-shadow: 0 12px 32px rgb(15 23 42 / 18%);
 }
+.quickPage {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  object-fit: contain;
+  box-shadow: 0 12px 32px rgb(15 23 42 / 18%);
+}
 .canvas {
   display: block;
   width: 100%;

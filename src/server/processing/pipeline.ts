@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { renderPdfPages, withPdfSource } from "./pdf-renderer";
+import { savePagePreview } from "../pdf-page-preview";
 import { compactReviewProviderSchema } from "./review-response-schema";
 import { ReviewContractError } from "./review-contract-error";
 import { readReferenceLedger, REFERENCE_FIELD_KEYS } from "./reference-ledger";
@@ -11591,6 +11592,7 @@ export async function extractPdfPacketDocuments(params: {
 async function extractPdfFromBytes(params: {
   bytes: Uint8Array;
   fileName: string;
+  onRenderedPage?: (png: Uint8Array, page: number) => void;
   compactReviewImages?: boolean;
   onTextPages?: (pageCount: number) => Promise<void>;
   onGroupProgress?: Parameters<
@@ -11604,7 +11606,11 @@ async function extractPdfFromBytes(params: {
       bytes: params.bytes,
       fileName: params.fileName,
       textPages: pages,
-      renderPages,
+      renderPages: (limit, onPage) =>
+        renderPages(limit, (png, page) => {
+          params.onRenderedPage?.(png, page);
+          return onPage(png, page);
+        }),
       compactReviewImages: params.compactReviewImages,
       onGroupProgress: params.onGroupProgress,
     });
@@ -11788,9 +11794,26 @@ export async function processStoredCaseFiles(params: {
       // cases. It must never control document recognition: a PDF containing an
       // invoice, PO, e-way bill, and weighment slip still contains four distinct
       // documents even when the user wants them kept together as one case.
+      // Reuse the verified source render before orientation or compression for
+      // analysis. Optional preview work must never hold up a case or fail it.
+      let pendingPreviews = 0;
       const extractedPdf = await extractPdfFromBytes({
         bytes,
         fileName: file.original_name,
+        onRenderedPage: (png, page) => {
+          if (
+            bytes.length < 256 * 1024 ||
+            bucket !== "packet-files" ||
+            pendingPreviews >= 2
+          )
+            return;
+          pendingPreviews++;
+          void savePagePreview(supabase, file, page, png)
+            .catch(() => console.warn("Skipping optional PDF preview"))
+            .finally(() => {
+              pendingPreviews--;
+            });
+        },
         compactReviewImages: true,
         onTextPages: async (pageCount) => {
           totalPages += pageCount;

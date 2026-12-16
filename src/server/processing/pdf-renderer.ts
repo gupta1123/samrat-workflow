@@ -47,12 +47,25 @@ type PdfDocument = Awaited<ReturnType<typeof loadPdf>>;
 
 export type PdfRenderOptions = { concurrency?: number };
 
-async function renderPage(pdf: PdfDocument, pageNumber: number) {
+export async function renderPreviewPage(data: Uint8Array, page: number) {
+  const pdf = await loadPdf(data);
+  try {
+    return page <= pdf.numPages ? await renderPage(pdf, page, 1500) : null;
+  } finally {
+    await pdf.destroy();
+  }
+}
+
+async function renderPage(
+  pdf: PdfDocument,
+  pageNumber: number,
+  maxDimension = 3200,
+) {
   const page = await pdf.getPage(pageNumber);
   const normal = page.getViewport({ scale: 1 });
   const scale = Math.min(
     160 / 72,
-    3200 / Math.max(normal.width, normal.height),
+    maxDimension / Math.max(normal.width, normal.height),
   );
   const viewport = page.getViewport({ scale });
   const canvas = createCanvas(

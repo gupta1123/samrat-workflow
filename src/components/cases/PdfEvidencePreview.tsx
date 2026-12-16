@@ -13,11 +13,14 @@ import type {
   PDFWorker,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { loadPdfPreviewRuntime } from "@/lib/pdf-preview";
+import { apiFetch } from "@/lib/api-client";
+import Image from "next/image";
 
 import styles from "./PdfEvidencePreview.module.css";
 
 type PdfEvidencePreviewProps = {
-  url: string;
+  url: string | null;
+  quickSource?: { path: string; sha256: string } | null;
   workerRef?: React.RefObject<PDFWorker | null>;
   pageNumber: number;
   zoom: number;
@@ -189,6 +192,7 @@ function readPdfTextItems(items: unknown[]): PdfTextItem[] {
 
 export function PdfEvidencePreview({
   url,
+  quickSource,
   workerRef,
   pageNumber,
   zoom,
@@ -229,6 +233,47 @@ export function PdfEvidencePreview({
   const [isTextReady, setIsTextReady] = useState(false);
   const [isSearchingPages, setIsSearchingPages] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
+  const [quick, setQuick] = useState<{ key: string; url: string } | null>(null);
+  const quickPath = quickSource?.path;
+  const quickSha = quickSource?.sha256;
+  const quickKey = `${quickPath}:${quickSha}:${pageNumber}`;
+  const [initialLoad, setInitialLoad] = useState(!url);
+  const showQuick =
+    initialLoad && renderState === "loading" && quick?.key === quickKey;
+
+  useEffect(() => {
+    if (!initialLoad || !quickPath || !quickSha || renderState !== "loading")
+      return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    void (async () => {
+      const response = await apiFetch(
+        `${quickPath}&previewPage=${pageNumber}`,
+        {
+          cache: "no-store",
+          signal: controller.signal,
+          priority: "high",
+        },
+      );
+      if (
+        response.status !== 200 ||
+        response.headers.get("Content-Type") !== "image/webp" ||
+        response.headers.get("X-Source-Sha256") !== quickSha ||
+        response.headers.get("X-Source-Page") !== String(pageNumber)
+      )
+        return;
+      const image = await response.blob();
+      if (controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(image);
+      setQuick({ key: quickKey, url: objectUrl });
+    })().catch(() => {
+      // The original PDF loads independently, including on a preview miss.
+    });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [initialLoad, pageNumber, quickKey, quickPath, quickSha, renderState]);
 
   useEffect(() => {
     onPageCountChangeRef.current = onPageCountChange;
@@ -416,6 +461,7 @@ export function PdfEvidencePreview({
         if (cancelled) return;
 
         // The page is visible now; text positions only power highlighting.
+        setInitialLoad(false);
         setRenderState("ready");
 
         const textContent = await page.getTextContent();
@@ -540,13 +586,11 @@ export function PdfEvidencePreview({
         matchedTextBoxes.length > 0
           ? "[data-pdf-focus]"
           : `[data-pdf-highlight="${highlightBoxes[0].id}"]`;
-      scroller
-        ?.querySelector<HTMLElement>(focusSelector)
-        ?.scrollIntoView({
-          behavior: "smooth",
-          block: "center",
-          inline: "center",
-        });
+      scroller?.querySelector<HTMLElement>(focusSelector)?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+        inline: "center",
+      });
     }, 60);
     return () => window.clearTimeout(timer);
   }, [highlightBoxes, matchedTextBoxes]);
@@ -621,6 +665,7 @@ export function PdfEvidencePreview({
       ) : (
         <div
           className={`${styles.stage} ${zoom > 1 ? styles.stageZoomed : ""}`}
+          style={showQuick ? { display: "none" } : undefined}
         >
           <div
             className={styles.page}
@@ -671,7 +716,22 @@ export function PdfEvidencePreview({
         </div>
       )}
 
-      {renderState === "loading" ? (
+      {showQuick && quick ? (
+        <div className={styles.stage}>
+          <Image
+            data-quick-preview=""
+            src={quick.url}
+            width={1200}
+            height={1500}
+            loading="eager"
+            unoptimized
+            alt={`Preview of PDF page ${pageNumber}. Loading original…`}
+            onError={() => setQuick(null)}
+            className={styles.quickPage}
+            style={{ maxHeight: Math.max(1, availableHeight - 36) * 1.4 }}
+          />
+        </div>
+      ) : renderState === "loading" ? (
         <div className={styles.loading}>
           {normalizedHighlight ? "Locating mismatch…" : "Rendering PDF…"}
         </div>
