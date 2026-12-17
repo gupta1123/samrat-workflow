@@ -18,12 +18,14 @@ export function CaseDecisionActions({
   blockedReason,
   disabled = false,
   onDecided,
+  onSaving,
 }: {
   caseId: string;
   /** Why approval is not possible yet, when the page already knows. */
   blockedReason?: string | null;
   disabled?: boolean;
-  onDecided: () => void | Promise<void>;
+  onSaving?: (saving: boolean) => void;
+  onDecided: (decision: Decision) => void | Promise<void>;
 }) {
   const [confirming, setConfirming] = useState<Decision | null>(null);
   const [saving, setSaving] = useState(false);
@@ -33,11 +35,12 @@ export function CaseDecisionActions({
     if (saving || disabled || (decision === "accepted" && blockedReason))
       return;
     setSaving(true);
+    onSaving?.(true);
     setError(null);
     try {
       await updateCaseDecision(caseId, decision);
       setConfirming(null);
-      await onDecided();
+      await onDecided(decision);
     } catch (failure) {
       setConfirming(null);
       setError(
@@ -47,6 +50,7 @@ export function CaseDecisionActions({
       );
     } finally {
       setSaving(false);
+      onSaving?.(false);
     }
   }
 

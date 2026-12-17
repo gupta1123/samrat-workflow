@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
@@ -20,8 +21,15 @@ import {
 } from "lucide-react";
 
 import { AppShell } from "@/components/dashboard/AppShell";
-import { DocumentPicker } from "@/components/workspace/DocumentPicker";
 import { CaseMismatchSkeleton } from "@/components/cases/CaseMismatchSkeleton";
+
+const DocumentPicker = dynamic(
+  () =>
+    import("@/components/workspace/DocumentPicker").then(
+      (mod) => mod.DocumentPicker,
+    ),
+  { ssr: false },
+);
 import { MismatchComparePane } from "@/components/cases/MismatchComparePane";
 import {
   getMismatchEvidenceFocus,
@@ -47,6 +55,7 @@ import { getPersistedCaseIssues } from "@/lib/case-issues";
 import { DOCUMENT_READABILITY_FIELD } from "@/lib/document-readability";
 import { EXTRACTION_VERIFICATION_FIELD } from "@/lib/extraction-verification";
 import {
+  invoiceReviewLabel,
   getSavedCaseInvoiceApprovalBlockReason,
   INVOICE_NUMBER_REQUIRED_FIELD,
 } from "@/lib/invoice-approval";
@@ -785,7 +794,7 @@ export function CaseMismatchReviewPage({ caseId }: { caseId: string }) {
                 <span>{detail.case.poNumber || "PO not detected"}</span>
                 <i>·</i>
                 <span>
-                  {detail.case.invoiceNumber || "Invoice not detected"}
+                  {invoiceReviewLabel(detail) || "Invoice not detected"}
                 </span>
               </div>
             </header>
@@ -1278,8 +1287,8 @@ export function CaseMismatchReviewPage({ caseId }: { caseId: string }) {
                         <div className={styles.mismatchMissingAction}>
                           <strong>Remove the extra copy.</strong>
                           <span>
-                            Deleting a duplicate upload removes this warning
-                            and re-analyzes the remaining files automatically.
+                            Deleting a duplicate upload removes this warning and
+                            re-analyzes the remaining files automatically.
                           </span>
                           {duplicateInvoiceFiles.map((file) => (
                             <div
@@ -1303,9 +1312,7 @@ export function CaseMismatchReviewPage({ caseId }: { caseId: string }) {
                                     }
                                   >
                                     {deletingFile ? (
-                                      <Loader2
-                                        className={styles.spinner}
-                                      />
+                                      <Loader2 className={styles.spinner} />
                                     ) : (
                                       <Trash2 />
                                     )}

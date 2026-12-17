@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { evaluateMatch, itemMappingKey } from "../src/lib/sap-match/engine";
+import {
+  evaluateMatch,
+  itemMappingKey,
+  withoutMaterialPricePrompts,
+} from "../src/lib/sap-match/engine";
 import {
   EMPTY_MATCH_STATE,
   type MatchContext,
@@ -272,7 +276,7 @@ test("a small short receipt needs a decision and can only be settled by stores o
   assert.equal(strict.status, "blocked");
 });
 
-test("a rate above the limit needs a written reason", () => {
+test("material rates above the PO need no approval and retain the printed price", () => {
   const inv = invoice({
     invoiceNumber: "3432010883",
     poReferences: ["APPO26-0229"],
@@ -305,34 +309,63 @@ test("a rate above the limit needs a written reason", () => {
     }),
   ]);
   const first = evaluateMatch({ invoice: inv, context: ctx });
-  assert.equal(first.status, "review");
-  const rate = first.checks.find((c) => c.id === "rate-0")!;
-  assert.equal(rate.sev, "confirm");
-  assert.equal(rate.options![0].needsReason, true);
-
-  const noReason = evaluateMatch({
-    invoice: inv,
-    context: ctx,
-    state: decide(EMPTY_MATCH_STATE, "rate-0", "confirm"),
-  });
+  assert.equal(first.status, "ready");
   assert.equal(
-    noReason.status,
-    "review",
-    "a decision without a reason is not accepted",
+    first.checks.some((c) => c.id === "rate-0"),
+    false,
   );
-
-  const done = evaluateMatch({
+  assert.equal(first.payload!.lines[0].unitPrice, 63887);
+  const returned = evaluateMatch({
     invoice: inv,
     context: ctx,
-    state: decide(
-      EMPTY_MATCH_STATE,
-      "rate-0",
-      "confirm",
-      "Market rise agreed by phone",
-    ),
+    state: decide(EMPTY_MATCH_STATE, "rate-0", "return"),
   });
-  assert.equal(done.status, "ready");
-  assert.equal(done.payload!.lines[0].unitPrice, 63887);
+  assert.equal(returned.status, "returned");
+});
+
+test("saved price prompts are removed only for material, retaining unrelated blockers", () => {
+  const result = evaluateMatch({
+    invoice: invoice(),
+    context: context([receipt(4412, truck)]),
+  });
+  const price = {
+    id: "rate-0",
+    lineIndex: 0,
+    sev: "ack" as const,
+    title: "Price",
+    open: true,
+  };
+  const old = {
+    ...result,
+    status: "review" as const,
+    checks: [...result.checks, price],
+    open: [price],
+  };
+  const current = withoutMaterialPricePrompts(old);
+  assert.equal(current.status, "ready");
+  assert.equal(current.open.length, 0);
+  assert.equal(current.payload, old.payload);
+  const block = {
+    ...price,
+    sev: "block" as const,
+    id: "qty-0",
+    title: "Quantity",
+  };
+  const blocked = withoutMaterialPricePrompts({
+    ...old,
+    status: "blocked",
+    checks: [...old.checks, block],
+    open: [block, price],
+  });
+  assert.equal(blocked.status, "blocked");
+  assert.deepEqual(blocked.open, [block]);
+  for (const kind of ["service", "non-stock"] as const) {
+    const service = {
+      ...old,
+      lines: old.lines.map((line) => ({ ...line, kind })),
+    };
+    assert.equal(withoutMaterialPricePrompts(service), service);
+  }
 });
 
 test("a printed invoice rate is not replaced by an inferred amount-per-quantity rate", () => {
@@ -371,20 +404,16 @@ test("a printed invoice rate is not replaced by an inferred amount-per-quantity 
     }),
   ]);
   const result = evaluateMatch({ invoice: inv, context: ctx });
-  const rate = result.checks.find((check) => check.id === "rate-0")!;
-  assert.equal(rate.title, "Rate is ₹6,132 below the PO");
   assert.equal(
-    rate.options?.find((option) => option.effect === "return")?.recommended,
-    undefined,
+    result.checks.some((c) => c.id === "rate-0"),
+    false,
   );
-  assert.match(rate.help ?? "", /charged ₹58,308/);
-  assert.equal(result.status, "review");
   assert.equal(result.payload?.lines[0].unitPrice, 58308);
   assert.equal(result.payload?.freightExpense, 94217.2);
   assert.equal(result.payload?.lines.length, 1);
 });
 
-test("the Tata Wiron invoice rate below PO 275 still needs a written approval", () => {
+test("material rates below PO do not require price confirmation", () => {
   const inv = invoice({
     poReferences: ["TGPO26-"],
     freightAmount: 0,
@@ -403,10 +432,11 @@ test("the Tata Wiron invoice rate below PO 275 still needs a written approval", 
     }),
   ]);
   const first = evaluateMatch({ invoice: inv, context: ctx });
-  const rate = first.checks.find((check) => check.id === "rate-0")!;
-  assert.equal(rate.sev, "confirm");
-  assert.match(rate.title, /below the PO/);
-  assert.equal(rate.options?.[0].needsReason, true);
+  assert.equal(
+    first.checks.some((c) => c.id === "rate-0"),
+    false,
+  );
+  assert.equal(first.payload?.lines[0].unitPrice, 68000);
 });
 
 test("an invoice that arrives before the truck waits", () => {
@@ -1181,4 +1211,135 @@ test("a GRPO tagged with a part suffix of this invoice counts as this invoice", 
   const candidate = result.lines[0].candidates[0];
   assert.ok(candidate.good.some((reason) => /part 2/.test(reason)));
   assert.ok(!candidate.bad.some((reason) => /another invoice/i.test(reason)));
+});
+
+function singleMaterial() {
+  const input = invoice();
+  input.lines[0] = {
+    ...input.lines[0],
+    description: "TISCON-TMT IS1786 FE550D SD 16 mm",
+    unit: "TO",
+    vendorItemCode: "3665108",
+  };
+  const name = "TATA TISCON 16MM FE 550 SD";
+  const entry = receipt(4412, {
+    ...truck,
+    singleOpenDocument: true,
+    unit: "MTS",
+    description: name,
+    itemCode: "TTR029",
+    poRate: 65000,
+  });
+  const ctx = context([entry], {
+    itemMap: {},
+    items: { TTR029: { name, inventory: true } },
+  });
+  return { input, ctx };
+}
+
+test("one verified material line links only for this invoice and uses its printed rate", () => {
+  const { input, ctx } = singleMaterial();
+  const result = evaluateMatch({ invoice: input, context: ctx });
+  assert.equal(result.lines[0].itemIdentification?.method, "single-receipt");
+  assert.equal(result.status, "ready");
+  assert.equal(result.payload?.lines[0].unitPrice, 68000);
+  assert.deepEqual(ctx.itemMap, {});
+});
+
+test("a single line alone cannot establish a material match", () => {
+  const changes: Partial<SapReceiptLine>[] = [
+    { singleOpenDocument: false },
+    { vendorRef: null },
+    { branchId: 2 },
+    { quantity: 44.64, openQty: 44.64 },
+    { openQty: 20 },
+    { quantity: 40 },
+    { unit: "KG" },
+    { unit: "Manual" },
+    { vehicle: "AP22AB1234" },
+    { description: "TATA TISCON 10MM FE 550 SD" },
+    { description: "TATA TISCON 16MM FE 500 D" },
+    { description: "TATA TISCON 16MM FE 550 SD BENT" },
+    { cardCode: "OTHER" },
+  ];
+  for (const change of changes) {
+    const { input, ctx } = singleMaterial();
+    Object.assign(ctx.receipts[0], change);
+    assert.equal(
+      evaluateMatch({ invoice: input, context: ctx }).lines[0].itemCode,
+      null,
+      JSON.stringify(change),
+    );
+  }
+});
+
+test("competing receipts, conflicting evidence and non-stock lines stay out of the shortcut", () => {
+  const changes: Array<(i: MatchInvoice, c: MatchContext) => void> = [
+    ...["1444099137", "1444099137-2", "1444/099137"].map(
+      (ref) => (_: MatchInvoice, c: MatchContext) => {
+        c.receipts.push({
+          ...c.receipts[0],
+          docEntry: 9999,
+          docNum: 999,
+          vendorRef: ref,
+        });
+      },
+    ),
+    (i, c) => {
+      i.eWayBill = "123456789012";
+      c.receipts[0].eWayBill = "223456789012";
+    },
+    (i, c) => {
+      i.lines[0].quantity = 39.64;
+      c.receipts[0].quantity = c.receipts[0].openQty = 44.64;
+    },
+    (i) => {
+      i.lines.push({ ...i.lines[0], index: 1 });
+    },
+    (_, c) => {
+      c.itemMappingConflicts = { "3665108": "OTHER" };
+    },
+    (_, c) => {
+      c.items.TTR029.inventory = false;
+    },
+    (i) => {
+      i.supplyNature = "services";
+    },
+    (i) => {
+      i.lines[0].quantity = null;
+    },
+  ];
+  for (const change of changes) {
+    const { input, ctx } = singleMaterial();
+    change(input, ctx);
+    assert.notEqual(
+      evaluateMatch({ invoice: input, context: ctx }).lines[0]
+        ?.itemIdentification?.method,
+      "single-receipt",
+      String(change),
+    );
+  }
+});
+
+test("Tata material dates use the invoice day and never bypass a closed period", () => {
+  const ctx = context([receipt(4412, { ...truck, cardCode: "TSPL003" })], {
+    vendor: { ...TATA, cardCode: "TSPL003" },
+  });
+  const input = {
+    invoice: invoice(),
+    context: ctx,
+    rules: { postingDate: "today" as const },
+  };
+  assert.equal(
+    evaluateMatch(input).payload?.docDate,
+    input.invoice.invoiceDate,
+  );
+  ctx.closedBefore = "2026-07-01";
+  const blocked = evaluateMatch(input);
+  assert.notEqual(blocked.status, "ready");
+  assert.ok(
+    blocked.open.some(
+      (check) => check.id === "period" && !check.options?.length,
+    ),
+  );
 });

@@ -3,7 +3,7 @@ import {
   dbCheck,
   jsonBody,
   mapCase,
-  ownedCase,
+  ownedCaseMeta,
   uuid,
   withUser,
 } from "@/server/api/helpers";
@@ -31,7 +31,7 @@ export async function POST(
 ) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
-    await ownedCase(db, user, id);
+    await ownedCaseMeta(db, user, id);
     const body = await jsonBody(request);
     const analysisMode =
       body.analysisMode === "smart_split" ? "smart_split" : "standard";

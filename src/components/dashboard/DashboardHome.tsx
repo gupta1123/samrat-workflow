@@ -1,6 +1,10 @@
 "use client";
 import { apiFetch } from "@/lib/api-client";
-import { fetchCasePage, type SavedCaseRecord } from "@/lib/case-persistence";
+import {
+  fetchCaseDetailPreferCache,
+  fetchCasePage,
+  type SavedCaseRecord,
+} from "@/lib/case-persistence";
 import { getCaseDisplayStatus } from "@/lib/case-status";
 import {
   Activity,
@@ -14,43 +18,101 @@ import {
   TrendingUp,
 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell } from "./AppShell";
+
+type DailyVolumeRow = { day: string; count: number };
+
+type SummaryPayload = {
+  total?: number;
+  review?: number;
+  processing?: number;
+  accepted?: number;
+  documents?: number;
+  issues?: number;
+  averageRisk?: number;
+  dailyVolume?: DailyVolumeRow[];
+};
 
 type DashboardData = {
   cases: SavedCaseRecord[];
   totalCases: number;
-  counts: Record<string, number>;
+  counts: SummaryPayload;
+  analytics: {
+    documents: number;
+    issues: number;
+    averageRisk: number;
+    dailyVolume: DailyVolumeRow[];
+  } | null;
 };
 
-// The dashboard reads recent active cases once and derives every figure from them.
-const DASHBOARD_CASE_LIMIT = 500;
+// Fallback limit used only before the dashboard_analytics SQL RPC is migrated.
+const DASHBOARD_CASE_FALLBACK_LIMIT = 500;
 const CHART_DAYS = 15;
 const RECENT_CASE_COUNT = 8;
 
 let pendingDashboardLoad: Promise<DashboardData> | null = null;
 
+function browserTimeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
+  } catch {
+    return "Asia/Kolkata";
+  }
+}
+
 function fetchDashboardData() {
   if (pendingDashboardLoad) return pendingDashboardLoad;
 
+  const tz = encodeURIComponent(browserTimeZone());
   const request = Promise.all([
     fetchCasePage({
       scope: "active",
       summaryOnly: true,
-      limit: DASHBOARD_CASE_LIMIT,
+      limit: RECENT_CASE_COUNT,
       page: 1,
     }),
-    apiFetch("/api/cases/summary"),
+    apiFetch(
+      `/api/cases/summary?include=analytics&days=${CHART_DAYS}&tz=${tz}`,
+    ),
   ])
-    .then(async ([page, response]) => {
+    .then(async ([recentPage, response]) => {
       if (!response.ok) {
         throw new Error("Unable to load your workspace. Please retry.");
       }
-      const counts = (await response.json()) as Record<string, number>;
+      const summary = (await response.json()) as SummaryPayload;
+      if (Array.isArray(summary.dailyVolume)) {
+        return {
+          cases: recentPage.cases,
+          totalCases:
+            summary.total ?? recentPage.totalCount ?? recentPage.cases.length,
+          counts: summary,
+          analytics: {
+            documents: Number(summary.documents ?? 0),
+            issues: Number(summary.issues ?? 0),
+            averageRisk: Number(summary.averageRisk ?? 0),
+            dailyVolume: summary.dailyVolume,
+          },
+        };
+      }
+      // Graceful fallback if the dashboard_analytics migration is not applied yet.
+      const fullPage =
+        (recentPage.totalCount ?? recentPage.cases.length) <=
+        recentPage.cases.length
+          ? recentPage
+          : await fetchCasePage({
+              scope: "active",
+              summaryOnly: true,
+              limit: DASHBOARD_CASE_FALLBACK_LIMIT,
+              page: 1,
+            });
       return {
-        cases: page.cases,
-        totalCases: counts.total ?? page.totalCount ?? page.cases.length,
-        counts,
+        cases: fullPage.cases,
+        totalCases:
+          summary.total ?? fullPage.totalCount ?? fullPage.cases.length,
+        counts: summary,
+        analytics: null,
       };
     })
     .finally(() => {
@@ -59,6 +121,14 @@ function fetchDashboardData() {
 
   pendingDashboardLoad = request;
   return request;
+}
+
+function parseDailyVolume(rows: DailyVolumeRow[]) {
+  return rows.map((row) => {
+    const [y, m, d] = row.day.split("-").map(Number);
+    const date = new Date(y, (m || 1) - 1, d || 1);
+    return { key: row.day, date, count: Number(row.count ?? 0) };
+  });
 }
 
 function dayKey(date: Date) {
@@ -321,6 +391,7 @@ function statusChip(item: SavedCaseRecord) {
 }
 
 function RecentCaseCard({ item }: { item: SavedCaseRecord }) {
+  const router = useRouter();
   const company = toReadableText(
     item.receiverName || item.buyerName || item.displayName,
   );
@@ -329,9 +400,16 @@ function RecentCaseCard({ item }: { item: SavedCaseRecord }) {
     : item.poNumber
       ? `PO: ${item.poNumber}`
       : toReadableText(item.displayName);
+  const warm = () => {
+    router.prefetch(`/cases/${item.id}`);
+    void fetchCaseDetailPreferCache(item.id).catch(() => {});
+  };
   return (
     <Link
       href={`/cases/${item.id}`}
+      prefetch={false}
+      onMouseEnter={warm}
+      onFocus={warm}
       className="flex flex-col rounded-2xl border border-[#e6ded2] bg-white p-4 transition hover:border-[#d6cbbc] hover:shadow-sm"
     >
       <div className="flex min-w-0 items-start gap-3">
@@ -364,9 +442,13 @@ function RecentCaseCard({ item }: { item: SavedCaseRecord }) {
   );
 }
 
-export function DashboardHome() {
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+export function DashboardHome({
+  initialData = null,
+}: {
+  initialData?: DashboardData | null;
+} = {}) {
+  const [data, setData] = useState<DashboardData | null>(initialData);
+  const [loading, setLoading] = useState(!initialData);
   const [error, setError] = useState("");
 
   async function load() {
@@ -381,11 +463,20 @@ export function DashboardHome() {
     }
   }
   useEffect(() => {
+    if (initialData) return;
     void load();
-  }, []);
+  }, [initialData]);
 
   const cases = useMemo(() => data?.cases ?? [], [data]);
   const stats = useMemo(() => {
+    if (data?.analytics) {
+      return {
+        documents: data.analytics.documents,
+        issues: data.analytics.issues,
+        averageRisk: data.analytics.averageRisk,
+        days: parseDailyVolume(data.analytics.dailyVolume),
+      };
+    }
     const analyzed = cases.filter(hasAnalysis);
     const averageRisk = analyzed.length
       ? Math.round(
@@ -399,7 +490,7 @@ export function DashboardHome() {
       averageRisk,
       days: buildDailyVolume(cases),
     };
-  }, [cases]);
+  }, [cases, data?.analytics]);
   const recent = cases.slice(0, RECENT_CASE_COUNT);
 
   return (
@@ -418,6 +509,7 @@ export function DashboardHome() {
             <div className="flex items-center gap-2">
               <Link
                 href="/cases"
+                prefetch={false}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#e2dbd1] bg-white px-3 text-sm font-medium text-[#1f2937] hover:bg-[#fbfaf8]"
               >
                 <FolderOpen className="h-4 w-4" />
@@ -425,6 +517,7 @@ export function DashboardHome() {
               </Link>
               <Link
                 href="/workspace"
+                prefetch={false}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2b1a10] px-3 text-sm font-medium text-white hover:bg-[#3b271a]"
               >
                 <Plus className="h-4 w-4" />
@@ -516,6 +609,7 @@ export function DashboardHome() {
                   </div>
                   <Link
                     href="/cases"
+                    prefetch={false}
                     className="inline-flex items-center gap-1 text-sm font-semibold text-[#111827] hover:underline"
                   >
                     View all directory

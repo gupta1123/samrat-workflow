@@ -190,6 +190,8 @@ export function quantityBalances(line: LineResult) {
 
 export function itemIdentificationLabel(line: LineResult) {
   const identification = line.itemIdentification;
+  if (identification?.method === "single-receipt")
+    return "Matched to the only item on the GRPO";
   return !identification
     ? "Identification method not recorded"
     : identification.method === "exact-code"

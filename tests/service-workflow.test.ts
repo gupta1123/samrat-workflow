@@ -1,3 +1,10 @@
+import { reviewFlowOf } from "../src/lib/sap-match/review-flow";
+import {
+  serviceMonth,
+  suggestedPo,
+} from "../src/lib/sap-match/service-evidence";
+import { poInvoiceFields } from "../src/server/sap/receipt-invoice";
+
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
@@ -760,4 +767,97 @@ test("service-period migration preserves disabled fields and does not create par
     ],
   );
   await pg.close();
+});
+
+test("Conflicting duplicate evidence never marks the case as already recorded", () => {
+  const result = evaluateMatch({
+    invoice: invoice(),
+    context: {
+      ...context(),
+      existingInvoice: { docNum: 123, kind: "invoice", comparison: "possible" },
+    },
+  });
+  assert.equal(result.status, "blocked");
+  assert.equal(reviewFlowOf(result), null);
+  assert.equal(
+    result.open.find((c) => c.id === "dup")?.options?.length ?? 0,
+    0,
+  );
+});
+test("Cancelled bookings require an explicit review before replacement", () => {
+  const result = evaluateMatch({
+    invoice: invoice(),
+    context: { ...context(), cancelledInvoices: [123, 124] },
+  });
+  assert.notEqual(result.status, "ready");
+  assert.ok(
+    result.open.find((c) => c.id === "cancelled-123-124")?.options?.[0]
+      .needsReason,
+  );
+});
+test("Free text can identify a distinct reimbursement but does not allocate it", () => {
+  const line = {
+    ...invoice().lines[0],
+    description: "Re-imbursement of labourers rooms rent for Oct-2026",
+  };
+  const rent = po({
+    lineNum: 2,
+    lineRemarks: "Re-imbursement of room rent",
+    openAmount: 100,
+  });
+  assert.equal(suggestedPo(line, [po(), rent]), rent);
+  assert.equal(suggestedPo(line, [rent, { ...rent, lineNum: 3 }]), undefined);
+  assert.equal(serviceMonth(line.description), "2026-10");
+  assert.equal(serviceMonth("Oct-26 to Nov-26"), null);
+  assert.equal(serviceMonth("15-Nov-26"), null);
+});
+test("Service month needs review and explicit mismatched GST blocks drafting", () => {
+  const inv = invoice({
+    servicePeriod: "November 2026",
+    taxCharged: "igst",
+    taxRatePct: 18,
+  });
+  const result = evaluateMatch({
+    invoice: inv,
+    context: context([po({ taxCode: "GST@5", lineRemarks: "October 2026" })]),
+  });
+  assert.ok(
+    result.open.some(
+      (c) => c.id.startsWith("service-tax-") && c.sev === "block",
+    ),
+  );
+  assert.ok(
+    result.open.some(
+      (c) => c.id.startsWith("service-period-") && c.sev === "confirm",
+    ),
+  );
+  assert.notEqual(result.status, "ready");
+});
+test("PO totals allow small printed rounding only, leaving foreign currency and receipts alone", () => {
+  const plan = evaluateMatch({
+    invoice: invoice(),
+    context: context(),
+  }).payload!;
+  const inv = invoice({ total: 1180, taxTotal: 179.8, roundOffAmount: 0.2 });
+  assert.deepEqual(poInvoiceFields(plan, inv, "INR", { WTAmount: 10 }), {
+    U_DCTL: 1180,
+    Rounding: "tYES",
+    RoundingDiffAmount: 0.2,
+  });
+  assert.throws(() =>
+    poInvoiceFields(plan, { ...inv, total: 1182 }, "INR", {}),
+  );
+  assert.throws(() =>
+    poInvoiceFields(plan, { ...inv, roundOffAmount: -0.2 }, "INR", {}),
+  );
+  assert.deepEqual(poInvoiceFields(plan, inv, "USD", {}), {});
+  assert.deepEqual(
+    poInvoiceFields(
+      { ...plan, lines: plan.lines.map((l) => ({ ...l, baseType: 20 })) },
+      inv,
+      "INR",
+      {},
+    ),
+    {},
+  );
 });

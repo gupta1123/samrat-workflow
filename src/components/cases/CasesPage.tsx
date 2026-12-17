@@ -11,7 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
-import { CaseQuickView } from "./CaseQuickView";
+import { CaseQuickView, QuickViewProvider } from "./CaseQuickView";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -36,6 +36,7 @@ import {
   createCaseListLoader,
   getCaseListCacheKey,
   type ApprovalFilter,
+  type CachedCaseList,
   type ReconciliationFilter,
   type CaseListQuery,
 } from "@/lib/case-list";
@@ -189,31 +190,6 @@ function getInvoiceLabel(item: SavedCaseRecord) {
   );
 }
 
-function QuickView({ item }: { item: SavedCaseRecord }) {
-  const reference = item.invoiceNumber || item.displayInvoiceNumber;
-  const reviewable = ["completed", "accepted", "rejected"].includes(
-    item.status,
-  );
-  return (
-    <CaseQuickView caseId={item.id} reviewable={reviewable}>
-      <div>
-        <p className="mt-1 break-words text-lg font-semibold">
-          {getCustomerName(item)}
-        </p>
-        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm text-[#62574e]">
-          {reference ? (
-            <span className="break-all">Invoice {reference}</span>
-          ) : item.poNumber ? (
-            <span>PO {item.poNumber}</span>
-          ) : null}
-          <ApprovalPill item={item} />
-          <ReconciliationText item={item} />
-        </div>
-      </div>
-    </CaseQuickView>
-  );
-}
-
 function FilterSelect<T extends string>({
   value,
   options,
@@ -326,6 +302,7 @@ function CasesMobileCards({
         >
           <Link
             href={`/cases/${item.id}`}
+            prefetch={false}
             className="block min-w-0 flex-1"
             onFocus={() => {
               router.prefetch(`/cases/${item.id}`);
@@ -350,7 +327,7 @@ function CasesMobileCards({
             </div>
           </Link>
           <div className="mt-3 flex items-center justify-between border-t border-[#eee8df] pt-3">
-            <QuickView item={item} />
+            <CaseQuickView caseId={item.id} />
             <button
               type="button"
               className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
@@ -367,10 +344,27 @@ function CasesMobileCards({
   );
 }
 
-export function CasesPage() {
+const DEFAULT_INITIAL_QUERY: CaseListQuery = {
+  query: "",
+  approval: "all",
+  reconciliation: "all",
+  page: 1,
+  pageSize: PAGE_SIZE_OPTIONS[0],
+};
+const DEFAULT_INITIAL_CACHE_KEY = getCaseListCacheKey(DEFAULT_INITIAL_QUERY);
+
+export function CasesPage({
+  initialData = null,
+}: {
+  initialData?: CachedCaseList | null;
+} = {}) {
   const router = useRouter();
-  const [cases, setCases] = useState<SavedCaseRecord[]>([]);
-  const [status, setStatus] = useState<LoadState>("loading");
+  const [cases, setCases] = useState<SavedCaseRecord[]>(
+    () => initialData?.cases ?? [],
+  );
+  const [status, setStatus] = useState<LoadState>(
+    initialData ? "ready" : "loading",
+  );
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
@@ -380,14 +374,17 @@ export function CasesPage() {
   const [showFilters, setShowFilters] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
+  const [totalCount, setTotalCount] = useState(initialData?.totalCount ?? 0);
+  const [totalPages, setTotalPages] = useState(initialData?.totalPages ?? 1);
   const [pendingCase, setPendingCase] = useState<SavedCaseRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [shownPage, setShownPage] = useState(1);
   const [retryVersion, setRetryVersion] = useState(0);
-  const visibleCases = useRef<SavedCaseRecord[] | null>(null);
+  const visibleCases = useRef<SavedCaseRecord[] | null>(
+    initialData ? initialData.cases : null,
+  );
+  const initialPage = useRef(initialData);
 
   const listQuery = useMemo<CaseListQuery>(
     () => ({
@@ -421,7 +418,15 @@ export function CasesPage() {
   }, [searchQuery]);
 
   useEffect(() => {
-    const cached = caseListLoader.peek(listQuery);
+    // Seed only in the browser. A fresh server page takes precedence over an
+    // earlier visit, and cannot be replayed after deletion or a filter change.
+    const hydrated =
+      cacheKey === DEFAULT_INITIAL_CACHE_KEY && retryVersion === 0
+        ? initialPage.current
+        : null;
+    initialPage.current = null;
+    if (hydrated) caseListLoader.prime(DEFAULT_INITIAL_QUERY, hydrated);
+    const cached = hydrated ?? caseListLoader.peek(listQuery);
     let active = true;
     let latest = cached?.cases ?? visibleCases.current ?? [];
     let inFlight = false;
@@ -465,8 +470,12 @@ export function CasesPage() {
         if (active) setRefreshing(false);
       }
     };
-    // Cached rows provide an immediate view, but returning from a review always refreshes decisions.
-    void refresh();
+    // SSR already delivered fresh rows for the initial default view; skip one
+    // redundant mount round-trip while keeping focus/poll/filter refreshes live.
+    if (!hydrated) {
+      // Cached rows provide an immediate view, but returning from a review always refreshes decisions.
+      void refresh();
+    }
     const onFocus = () => {
       void refresh();
     };
@@ -534,285 +543,298 @@ export function CasesPage() {
 
   return (
     <AppShell>
-      <div className="min-h-full bg-[#f7f4ef] px-4 py-6 text-[#111827] sm:px-6 lg:px-8">
-        <div className="mx-auto flex w-full max-w-[1540px] flex-col">
-          <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-baseline gap-2">
-              <h1 className="text-xl font-semibold tracking-[-0.01em] text-[#111827]">
-                Cases
-              </h1>
-              <span className="hidden text-sm text-[#8a8174] sm:inline">
-                · Track and manage all cases
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setShowFilters((value) => !value)}
-                className="h-9 rounded-lg border-[#e2dbd1] bg-white px-3 text-sm font-medium text-[#1f2937] hover:bg-[#fbfaf8]"
-              >
-                <Filter className="h-4 w-4" />
-                {showFilters ? "Hide Filters" : "Show Filters"}
-              </Button>
-              <Button
-                asChild
-                className="h-9 rounded-lg bg-[#2b1a10] px-3 text-sm font-medium text-white hover:bg-[#3b271a]"
-              >
-                <Link href="/workspace">
-                  <Plus className="h-4 w-4" />
-                  Add Case
-                </Link>
-              </Button>
-            </div>
-          </header>
-
-          {showFilters && (
-            <div className="mt-5 flex flex-col gap-3 border-b border-[#e7e0d6] pb-3 md:flex-row">
-              <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-[#e2dbd1] bg-white px-3 shadow-sm focus-within:border-[#b9aa99]">
-                <Search className="h-4 w-4 shrink-0 text-[#8b94a4]" />
-                <input
-                  value={searchQuery}
-                  onChange={(event) => setSearchQuery(event.target.value)}
-                  placeholder="Search case, buyer, invoice or PO..."
-                  className="min-w-0 flex-1 bg-transparent text-sm text-[#111827] outline-none placeholder:text-[#9aa1ad]"
-                />
-              </label>
-              <FilterSelect
-                label="Approval state"
-                value={approvalFilter}
-                options={APPROVAL_OPTIONS}
-                onChange={(value) => {
-                  setApprovalFilter(value);
-                  setCurrentPage(1);
-                }}
-              />
-              <FilterSelect
-                label="Reconciliation"
-                value={reconciliationFilter}
-                options={RECONCILIATION_OPTIONS}
-                onChange={(value) => {
-                  setReconciliationFilter(value);
-                  setCurrentPage(1);
-                }}
-              />
-            </div>
-          )}
-
-          {error && status !== "error" && (
-            <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-              {error}
-            </div>
-          )}
-
-          <section className="mt-4" aria-busy={refreshing}>
-            <div
-              className="min-h-6 text-xs text-[#667085]"
-              role="status"
-              aria-live="polite"
-            >
-              {refreshing && status === "ready"
-                ? "Updating results… Previous results stay visible until the new list is ready."
-                : null}
-              {error && status === "ready" ? (
-                <span className="text-rose-700">
-                  Could not update results. Previous results are still shown.{" "}
-                  <button
-                    type="button"
-                    className="underline"
-                    onClick={() => setRetryVersion((version) => version + 1)}
-                  >
-                    Retry
-                  </button>
+      <QuickViewProvider
+        items={cases.map((item) => ({
+          id: item.id,
+          title: getCustomerName(item),
+          reference:
+            item.invoiceNumber || item.displayInvoiceNumber || item.poNumber,
+          status: item.status,
+        }))}
+        onChanged={() => setRetryVersion((v) => v + 1)}
+      >
+        <div className="min-h-full bg-[#f7f4ef] px-4 py-6 text-[#111827] sm:px-6 lg:px-8">
+          <div className="mx-auto flex w-full max-w-[1540px] flex-col">
+            <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-baseline gap-2">
+                <h1 className="text-xl font-semibold tracking-[-0.01em] text-[#111827]">
+                  Cases
+                </h1>
+                <span className="hidden text-sm text-[#8a8174] sm:inline">
+                  · Track and manage all cases
                 </span>
-              ) : null}
-            </div>
-            {status === "loading" && (
-              <div className="overflow-x-auto">
-                <CasesTableSkeleton rows={pageSize} />
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowFilters((value) => !value)}
+                  className="h-9 rounded-lg border-[#e2dbd1] bg-white px-3 text-sm font-medium text-[#1f2937] hover:bg-[#fbfaf8]"
+                >
+                  <Filter className="h-4 w-4" />
+                  {showFilters ? "Hide Filters" : "Show Filters"}
+                </Button>
+                <Button
+                  asChild
+                  className="h-9 rounded-lg bg-[#2b1a10] px-3 text-sm font-medium text-white hover:bg-[#3b271a]"
+                >
+                  <Link href="/workspace" prefetch={false}>
+                    <Plus className="h-4 w-4" />
+                    Add Case
+                  </Link>
+                </Button>
+              </div>
+            </header>
+
+            {showFilters && (
+              <div className="mt-5 flex flex-col gap-3 border-b border-[#e7e0d6] pb-3 md:flex-row">
+                <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-[#e2dbd1] bg-white px-3 shadow-sm focus-within:border-[#b9aa99]">
+                  <Search className="h-4 w-4 shrink-0 text-[#8b94a4]" />
+                  <input
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder="Search case, buyer, invoice or PO..."
+                    className="min-w-0 flex-1 bg-transparent text-sm text-[#111827] outline-none placeholder:text-[#9aa1ad]"
+                  />
+                </label>
+                <FilterSelect
+                  label="Approval state"
+                  value={approvalFilter}
+                  options={APPROVAL_OPTIONS}
+                  onChange={(value) => {
+                    setApprovalFilter(value);
+                    setCurrentPage(1);
+                  }}
+                />
+                <FilterSelect
+                  label="Reconciliation"
+                  value={reconciliationFilter}
+                  options={RECONCILIATION_OPTIONS}
+                  onChange={(value) => {
+                    setReconciliationFilter(value);
+                    setCurrentPage(1);
+                  }}
+                />
               </div>
             )}
 
-            {status === "error" && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 p-5 text-sm font-medium text-rose-700">
+            {error && status !== "error" && (
+              <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
                 {error}
               </div>
             )}
 
-            {status === "ready" && cases.length === 0 && !refreshing && (
-              <div className="flex min-h-[340px] flex-col items-center justify-center px-6 text-center">
-                <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[#e6ded2] bg-white text-[#9c8f80]">
-                  <FolderOpen className="h-7 w-7" />
-                </div>
-                <h2 className="text-lg font-medium text-[#111827]">
-                  {hasActiveFilters ? "No matching cases" : "No cases yet"}
-                </h2>
-                <p className="mt-2 max-w-sm text-sm text-[#667085]">
-                  {hasActiveFilters
-                    ? "Try changing the search or filters."
-                    : "Add your first packet to create a case."}
-                </p>
-                {!hasActiveFilters && (
-                  <Button
-                    asChild
-                    className="mt-5 rounded-lg bg-[#2b1a10] font-medium text-white hover:bg-[#3b271a]"
-                  >
-                    <Link href="/workspace">Add Case</Link>
-                  </Button>
-                )}
+            <section className="mt-4" aria-busy={refreshing}>
+              <div
+                className="min-h-6 text-xs text-[#667085]"
+                role="status"
+                aria-live="polite"
+              >
+                {refreshing && status === "ready"
+                  ? "Updating results… Previous results stay visible until the new list is ready."
+                  : null}
+                {error && status === "ready" ? (
+                  <span className="text-rose-700">
+                    Could not update results. Previous results are still shown.{" "}
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => setRetryVersion((version) => version + 1)}
+                    >
+                      Retry
+                    </button>
+                  </span>
+                ) : null}
               </div>
-            )}
-
-            {status === "ready" && cases.length > 0 && (
-              <>
-                <div className="md:hidden">
-                  <CasesMobileCards
-                    cases={cases}
-                    onDelete={setPendingCase}
-                    disabled={refreshing || isDeleting}
-                  />
+              {status === "loading" && (
+                <div className="overflow-x-auto">
+                  <CasesTableSkeleton rows={pageSize} />
                 </div>
-                <div className="hidden overflow-x-auto md:block">
-                  <Table className="min-w-[900px]">
-                    <CasesTableHeader />
-                    <TableBody>
-                      {cases.map((item) => (
-                        <TableRow
-                          key={item.id}
-                          className="h-[52px] border-[#ece6dc] hover:bg-[#f1ece4]/60"
-                        >
-                          <TableCell className="max-w-[320px] px-0 py-2 pr-4">
-                            <Link
-                              href={`/cases/${item.id}`}
-                              className="block truncate text-sm font-medium text-[#111827] hover:underline"
-                              title={getCustomerName(item)}
-                              onFocus={() => prefetchCase(item.id)}
-                              onMouseEnter={() => prefetchCase(item.id)}
-                            >
-                              {getCustomerName(item)}
-                            </Link>
-                          </TableCell>
-                          <TableCell className="max-w-[200px] truncate px-0 py-2 pr-4 text-sm text-[#4b5563]">
-                            {getInvoiceLabel(item)}
-                          </TableCell>
-                          <TableCell className="px-0 py-2 pr-4">
-                            <ApprovalPill item={item} />
-                          </TableCell>
-                          <TableCell className="px-0 py-2 pr-4">
-                            <ReconciliationText item={item} />
-                          </TableCell>
-                          <TableCell className="px-0 py-2 pr-4 text-center text-sm text-[#4b5563]">
-                            {item.documentCount}
-                          </TableCell>
-                          <TableCell className="whitespace-nowrap px-0 py-2 pr-4 text-sm text-[#4b5563]">
-                            {formatDate(item.createdAt)}
-                          </TableCell>
-                          <TableCell className="px-0 py-2 text-right">
-                            <div className="flex items-center justify-end gap-2">
-                              <QuickView item={item} />
+              )}
+
+              {status === "error" && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-5 text-sm font-medium text-rose-700">
+                  {error}
+                </div>
+              )}
+
+              {status === "ready" && cases.length === 0 && !refreshing && (
+                <div className="flex min-h-[340px] flex-col items-center justify-center px-6 text-center">
+                  <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-[#e6ded2] bg-white text-[#9c8f80]">
+                    <FolderOpen className="h-7 w-7" />
+                  </div>
+                  <h2 className="text-lg font-medium text-[#111827]">
+                    {hasActiveFilters ? "No matching cases" : "No cases yet"}
+                  </h2>
+                  <p className="mt-2 max-w-sm text-sm text-[#667085]">
+                    {hasActiveFilters
+                      ? "Try changing the search or filters."
+                      : "Add your first packet to create a case."}
+                  </p>
+                  {!hasActiveFilters && (
+                    <Button
+                      asChild
+                      className="mt-5 rounded-lg bg-[#2b1a10] font-medium text-white hover:bg-[#3b271a]"
+                    >
+                      <Link href="/workspace" prefetch={false}>Add Case</Link>
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {status === "ready" && cases.length > 0 && (
+                <>
+                  <div className="md:hidden">
+                    <CasesMobileCards
+                      cases={cases}
+                      onDelete={setPendingCase}
+                      disabled={refreshing || isDeleting}
+                    />
+                  </div>
+                  <div className="hidden overflow-x-auto md:block">
+                    <Table className="min-w-[900px]">
+                      <CasesTableHeader />
+                      <TableBody>
+                        {cases.map((item) => (
+                          <TableRow
+                            key={item.id}
+                            className="h-[52px] border-[#ece6dc] hover:bg-[#f1ece4]/60"
+                          >
+                            <TableCell className="max-w-[320px] px-0 py-2 pr-4">
                               <Link
                                 href={`/cases/${item.id}`}
-                                className="rounded-md px-1.5 py-1 text-sm font-semibold text-[#111827] hover:bg-[#ebe4da]"
+                                prefetch={false}
+                                className="block truncate text-sm font-medium text-[#111827] hover:underline"
+                                title={getCustomerName(item)}
                                 onFocus={() => prefetchCase(item.id)}
                                 onMouseEnter={() => prefetchCase(item.id)}
                               >
-                                View
+                                {getCustomerName(item)}
                               </Link>
-                              <button
-                                type="button"
-                                className="rounded-md p-1.5 text-[#8a8f98] transition hover:bg-rose-50 hover:text-rose-700"
-                                aria-label="Move to recycle bin"
-                                disabled={refreshing || isDeleting}
-                                onClick={() => setPendingCase(item)}
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              </>
-            )}
+                            </TableCell>
+                            <TableCell className="max-w-[200px] truncate px-0 py-2 pr-4 text-sm text-[#4b5563]">
+                              {getInvoiceLabel(item)}
+                            </TableCell>
+                            <TableCell className="px-0 py-2 pr-4">
+                              <ApprovalPill item={item} />
+                            </TableCell>
+                            <TableCell className="px-0 py-2 pr-4">
+                              <ReconciliationText item={item} />
+                            </TableCell>
+                            <TableCell className="px-0 py-2 pr-4 text-center text-sm text-[#4b5563]">
+                              {item.documentCount}
+                            </TableCell>
+                            <TableCell className="whitespace-nowrap px-0 py-2 pr-4 text-sm text-[#4b5563]">
+                              {formatDate(item.createdAt)}
+                            </TableCell>
+                            <TableCell className="px-0 py-2 text-right">
+                              <div className="flex items-center justify-end gap-2">
+                                <CaseQuickView caseId={item.id} />
+                                <Link
+                                  href={`/cases/${item.id}`}
+                                  prefetch={false}
+                                  className="rounded-md px-1.5 py-1 text-sm font-semibold text-[#111827] hover:bg-[#ebe4da]"
+                                  onFocus={() => prefetchCase(item.id)}
+                                  onMouseEnter={() => prefetchCase(item.id)}
+                                >
+                                  View
+                                </Link>
+                                <button
+                                  type="button"
+                                  className="rounded-md p-1.5 text-[#8a8f98] transition hover:bg-rose-50 hover:text-rose-700"
+                                  aria-label="Move to recycle bin"
+                                  disabled={refreshing || isDeleting}
+                                  onClick={() => setPendingCase(item)}
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </>
+              )}
 
-            {status === "ready" && totalCount > 0 && (
-              <div className="flex flex-col gap-3 py-5 text-sm text-[#4b5563] sm:flex-row sm:items-center sm:justify-between">
-                <label className="flex items-center gap-2">
-                  Rows per page:
-                  <span className="relative inline-flex items-center">
-                    <select
-                      value={pageSize}
-                      onChange={(event) => {
-                        setPageSize(Number(event.target.value));
-                        setCurrentPage(1);
-                      }}
-                      className="h-8 cursor-pointer appearance-none rounded-lg border border-[#e2dbd1] bg-white pl-3 pr-8 text-sm text-[#1f2937] outline-none focus:border-[#b9aa99]"
+              {status === "ready" && totalCount > 0 && (
+                <div className="flex flex-col gap-3 py-5 text-sm text-[#4b5563] sm:flex-row sm:items-center sm:justify-between">
+                  <label className="flex items-center gap-2">
+                    Rows per page:
+                    <span className="relative inline-flex items-center">
+                      <select
+                        value={pageSize}
+                        onChange={(event) => {
+                          setPageSize(Number(event.target.value));
+                          setCurrentPage(1);
+                        }}
+                        className="h-8 cursor-pointer appearance-none rounded-lg border border-[#e2dbd1] bg-white pl-3 pr-8 text-sm text-[#1f2937] outline-none focus:border-[#b9aa99]"
+                      >
+                        {PAGE_SIZE_OPTIONS.map((size) => (
+                          <option key={size} value={size}>
+                            {size}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#6b7280]" />
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-8 rounded-lg border-[#e2dbd1] bg-white px-3 text-sm text-[#1f2937] hover:bg-[#fbfaf8]"
+                      disabled={refreshing || Boolean(error) || shownPage <= 1}
+                      onClick={() =>
+                        setCurrentPage((page) => Math.max(1, page - 1))
+                      }
                     >
-                      {PAGE_SIZE_OPTIONS.map((size) => (
-                        <option key={size} value={size}>
-                          {size}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#6b7280]" />
-                  </span>
-                </label>
-                <div className="flex items-center gap-3">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-8 rounded-lg border-[#e2dbd1] bg-white px-3 text-sm text-[#1f2937] hover:bg-[#fbfaf8]"
-                    disabled={refreshing || Boolean(error) || shownPage <= 1}
-                    onClick={() =>
-                      setCurrentPage((page) => Math.max(1, page - 1))
-                    }
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                    Previous
-                  </Button>
-                  <span className="whitespace-nowrap">
-                    Page {shownPage} of {totalPages}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-8 rounded-lg border-[#e2dbd1] bg-white px-3 text-sm text-[#1f2937] hover:bg-[#fbfaf8]"
-                    disabled={
-                      refreshing || Boolean(error) || shownPage >= totalPages
-                    }
-                    onClick={() =>
-                      setCurrentPage((page) => Math.min(totalPages, page + 1))
-                    }
-                  >
-                    Next
-                    <ChevronRight className="h-4 w-4" />
-                  </Button>
+                      <ChevronLeft className="h-4 w-4" />
+                      Previous
+                    </Button>
+                    <span className="whitespace-nowrap">
+                      Page {shownPage} of {totalPages}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-8 rounded-lg border-[#e2dbd1] bg-white px-3 text-sm text-[#1f2937] hover:bg-[#fbfaf8]"
+                      disabled={
+                        refreshing || Boolean(error) || shownPage >= totalPages
+                      }
+                      onClick={() =>
+                        setCurrentPage((page) => Math.min(totalPages, page + 1))
+                      }
+                    >
+                      Next
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </section>
-        </div>
+              )}
+            </section>
+          </div>
 
-        <CaseConfirmDialog
-          open={Boolean(pendingCase)}
-          onOpenChange={(open) => {
-            if (!open && !isDeleting) {
-              setPendingCase(null);
+          <CaseConfirmDialog
+            open={Boolean(pendingCase)}
+            onOpenChange={(open) => {
+              if (!open && !isDeleting) {
+                setPendingCase(null);
+              }
+            }}
+            title="Move case to recycle bin?"
+            description={
+              pendingCase
+                ? `"${pendingCase.displayName}" will be removed from the active cases list and moved to the recycle bin.`
+                : ""
             }
-          }}
-          title="Move case to recycle bin?"
-          description={
-            pendingCase
-              ? `"${pendingCase.displayName}" will be removed from the active cases list and moved to the recycle bin.`
-              : ""
-          }
-          confirmLabel="Move to recycle bin"
-          loading={isDeleting}
-          onConfirm={handleConfirmDelete}
-        />
-      </div>
+            confirmLabel="Move to recycle bin"
+            loading={isDeleting}
+            onConfirm={handleConfirmDelete}
+          />
+        </div>
+      </QuickViewProvider>
     </AppShell>
   );
 }

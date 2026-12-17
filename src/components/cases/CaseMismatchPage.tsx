@@ -1,10 +1,29 @@
 "use client";
+import dynamic from "next/dynamic";
+import type { QuickReviewControls } from "./CaseQuickView";
+import { getSavedCaseInvoiceApprovalBlockReason } from "@/lib/invoice-approval";
+import { getAnalysisIntegrityApprovalBlockReason } from "@/lib/analysis-integrity";
 import { CaseReviewFlowBadge } from "@/components/cases/CaseReviewFlowBadge";
 import { AppShell } from "@/components/dashboard/AppShell";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { SapMatchPanel } from "@/components/cases/SapMatchPanel";
-import { EWayBillValidityCard } from "@/components/cases/EWayBillValidityCard";
+
+const QuickDocuments = dynamic(
+  () => import("./QuickDocuments").then((mod) => mod.QuickDocuments),
+  { ssr: false },
+);
+const SapMatchPanel = dynamic(
+  () =>
+    import("@/components/cases/SapMatchPanel").then((mod) => mod.SapMatchPanel),
+  { ssr: false },
+);
+const EWayBillValidityCard = dynamic(
+  () =>
+    import("@/components/cases/EWayBillValidityCard").then(
+      (mod) => mod.EWayBillValidityCard,
+    ),
+  { ssr: false },
+);
 import {
   fetchCaseDetail,
   fetchCaseDetailPreferCache,
@@ -13,10 +32,7 @@ import {
   type MismatchDecision,
   type SavedCaseDetail,
 } from "@/lib/case-persistence";
-import {
-  invalidateSapMatchCache,
-  warmSapMatch,
-} from "@/lib/sap-match-client";
+import { invalidateSapMatchCache, warmSapMatch } from "@/lib/sap-match-client";
 import { getComparisonDisplayLabel } from "@/lib/comparison";
 import { getCaseDisplayStatus } from "@/lib/case-status";
 import { DOCUMENT_READABILITY_FIELD } from "@/lib/document-readability";
@@ -983,16 +999,26 @@ function MismatchReviewSkeleton() {
     </div>
   );
 }
-export function CaseMismatchPage({ caseId }: { caseId: string }) {
+export function CaseMismatchPage({
+  caseId,
+  quick,
+}: {
+  caseId: string;
+  quick?: QuickReviewControls;
+}) {
+  const [pdf, setPdf] = useState(false);
+  const [footer, setFooter] = useState<HTMLDivElement | null>(null);
+  const [revision, setRevision] = useState(0);
+  const embedded = !!quick;
   const [detail, setDetail] = useState<SavedCaseDetail | null>(null);
   const [status, setStatus] = useState<LoadState>("loading");
   const [error, setError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [activeMismatchId, setActiveMismatchId] = useState<string | null>(null);
   const [reviewMode, setReviewMode] = useState<"mismatches" | "sap">(
-    "mismatches",
+    quick ? "sap" : "mismatches",
   );
-  const [sapOpened, setSapOpened] = useState(false);
+  const [sapOpened, setSapOpened] = useState(embedded);
   const [sapReviewKind, setSapReviewKind] = useState<{
     caseId: string;
     kind: "po" | "grpo" | "recorded";
@@ -1019,7 +1045,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
   useEffect(() => {
     let active = true;
     const readDetail =
-      loadAttempt === 0
+      !embedded && loadAttempt === 0
         ? fetchCaseDetailPreferCache(caseId)
         : fetchCaseDetail(caseId);
     readDetail
@@ -1028,6 +1054,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
         setDetail(payload);
         setStatus("ready");
         if (
+          !embedded &&
           ["completed", "accepted", "rejected"].includes(payload.case.status)
         ) {
           warmSapMatch(caseId);
@@ -1045,7 +1072,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
     return () => {
       active = false;
     };
-  }, [caseId, loadAttempt]);
+  }, [caseId, loadAttempt, embedded]);
   useEffect(() => {
     let active = true;
     fetchComparisonGroups()
@@ -1073,6 +1100,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
   );
 
   useEffect(() => {
+    if (embedded) return;
     if (initialTab === "sap") {
       setSapOpened(true);
       setReviewMode("sap");
@@ -1082,7 +1110,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
       setSapOpened(true);
       setReviewMode("sap");
     }
-  }, [hasInvoice, visibleMismatches.length, initialTab]);
+  }, [hasInvoice, visibleMismatches.length, initialTab, embedded]);
 
   useEffect(() => {
     if (reviewMode === "sap") setSapOpened(true);
@@ -1096,9 +1124,15 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
       ) {
         return current;
       }
-      return visibleMismatches[0]?.id ?? null;
+      return (
+        (embedded
+          ? visibleMismatches.find((m) => m.resolutionStatus === "pending")?.id
+          : null) ??
+        visibleMismatches[0]?.id ??
+        null
+      );
     });
-  }, [visibleMismatches]);
+  }, [visibleMismatches, embedded]);
   const documentLookup = useMemo(() => {
     const map = new Map<string, SavedCaseDetail["documents"][number]>();
     detail?.documents.forEach((document) => {
@@ -1270,18 +1304,33 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
   function handleClearSelected() {
     setSelectedMismatchIds(new Set());
   }
+  async function refreshIssues() {
+    invalidateSapMatchCache(caseId);
+    quick?.changed();
+    const refreshed = await fetchCaseDetail(caseId);
+    setDetail(refreshed);
+    if (!quick) return;
+    setRevision((v) => v + 1);
+    const pending = refreshed.mismatches.find(
+      (m) => m.resolutionStatus === "pending",
+    );
+    if (pending) setActiveMismatchId(pending.id);
+    else if (
+      !refreshed.mismatches.some((m) => m.resolutionStatus === "rejected")
+    )
+      setReviewMode("sap");
+  }
   async function handleMismatchDecisionFor(
     mismatch: MismatchRecord,
     decision: MismatchDecision,
   ) {
     if (!detail) return;
     try {
+      quick?.setBusy(true);
       setDecisionStatus("updating");
       setDecisionError(null);
       await updateCaseMismatchDecision(caseId, mismatch.id, decision);
-      invalidateSapMatchCache(caseId);
-      const refreshed = await fetchCaseDetail(caseId);
-      setDetail(refreshed);
+      await refreshIssues();
       setSelectedMismatchIds((current) => {
         const next = new Set(current);
         next.delete(mismatch.id);
@@ -1295,6 +1344,8 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
           : `Failed to ${decision === "accepted" ? "accept" : "reject"} issue.`,
       );
       setDecisionStatus("error");
+    } finally {
+      quick?.setBusy(false);
     }
   }
   async function handleMismatchDecision(decision: MismatchDecision) {
@@ -1304,6 +1355,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
   async function handleBulkMismatchDecision(decision: MismatchDecision) {
     if (!detail || selectedPendingMismatchIds.length === 0) return;
     try {
+      quick?.setBusy(true);
       setDecisionStatus("updating");
       setDecisionError(null);
       await updateCaseMismatchDecisions(
@@ -1311,9 +1363,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
         selectedPendingMismatchIds,
         decision,
       );
-      invalidateSapMatchCache(caseId);
-      const refreshed = await fetchCaseDetail(caseId);
-      setDetail(refreshed);
+      await refreshIssues();
       setSelectedMismatchIds(new Set());
       setDecisionStatus("idle");
     } catch (decisionFailure) {
@@ -1323,12 +1373,70 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
           : `Failed to ${decision === "accepted" ? "accept" : "reject"} selected issues.`,
       );
       setDecisionStatus("error");
+    } finally {
+      quick?.setBusy(false);
     }
   }
-  return (
-    <AppShell defaultSidebarCollapsed>
-      <div className="flex h-full flex-col bg-[#f7f4ef] animate-in fade-in duration-500">
-        {/* Header */}
+  const block =
+    quick && detail
+      ? visibleMismatches.some(
+          (m) => m.fieldName === DOCUMENT_READABILITY_FIELD,
+        )
+        ? "Replace unclear pages before approval."
+        : getAnalysisIntegrityApprovalBlockReason(detail.case.processingMeta) ||
+          getSavedCaseInvoiceApprovalBlockReason(detail) ||
+          issuesBlockReason
+      : issuesBlockReason;
+  const invoice = quick
+    ? detail?.documents.find((d) => /invoice/i.test(d.documentType))
+    : null;
+  const amount = Number(
+    String(invoice?.extractedFields.totalAmount ?? "").replace(/[,₹]/g, ""),
+  );
+  const content = (
+    <div className="flex min-h-0 h-full flex-col bg-[#f7f4ef] animate-in fade-in duration-500">
+      {quick ? (
+        <div className="flex flex-wrap items-center gap-3 border-b bg-white px-4 text-sm">
+          {(["sap", "mismatches", "documents"] as const).map((tab) => (
+            <button
+              key={tab}
+              disabled={quick.busy}
+              aria-pressed={pdf ? tab === "documents" : tab === reviewMode}
+              className="border-b-2 border-transparent py-3 aria-pressed:border-green-800 aria-pressed:font-semibold"
+              onClick={() => {
+                setPdf(tab === "documents");
+                if (tab === "documents") setReviewMode("sap");
+                if (tab !== "documents") setReviewMode(tab);
+              }}
+            >
+              {tab === "sap"
+                ? "SAP details"
+                : tab === "documents"
+                  ? "Documents"
+                  : "Issues (" +
+                    (pendingMismatchCount + rejectedMismatchCount) +
+                    ")"}
+            </button>
+          ))}
+          <span className="ml-auto text-xs">
+            {detail?.case.invoiceNumber && (
+              <>Invoice {detail.case.invoiceNumber} · </>
+            )}
+            {amount > 0 && invoice?.extractedFields.currency === "INR" && (
+              <strong>
+                {amount.toLocaleString("en-IN", {
+                  style: "currency",
+                  currency: "INR",
+                })}{" "}
+                ·{" "}
+              </strong>
+            )}
+            {detail?.case.status === "completed"
+              ? "Awaiting decision"
+              : detail?.case.status}
+          </span>
+        </div>
+      ) : (
         <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#e0d8cc] bg-[#f7f4ef]/95 px-4 shadow-[0_1px_3px_rgba(45,36,28,0.03)] backdrop-blur-md sm:px-6">
           <div className="flex min-w-0 flex-1 items-center gap-3">
             <Link
@@ -1381,41 +1489,51 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
           </div>
           {null}
         </header>
+      )}
+      {pdf && detail && (
+        <div className="min-h-0 flex-1">
+          <QuickDocuments detail={detail} />
+        </div>
+      )}
+      {/* Loading State */}
+      {status === "loading" && <MismatchReviewSkeleton />}
 
-        {/* Loading State */}
-        {status === "loading" && <MismatchReviewSkeleton />}
-
-        {/* Error State */}
-        {status === "error" && (
-          <div className="flex-1 bg-[#f7f4ef] p-4 sm:p-8">
-            <div className="mx-auto flex max-w-2xl items-start gap-4 rounded-xl border border-rose-200 bg-white p-6 shadow-sm">
-              <ShieldAlert className="h-6 w-6 shrink-0 text-rose-500" />
-              <div>
-                <h3 className="text-lg font-bold tracking-tight text-[#111827]">
-                  Unable to load review
-                </h3>
-                <p className="mt-1 text-xs font-normal text-[#8a7f72]">
-                  {error}
-                </p>
-                <Button
-                  className="mt-4"
-                  onClick={() => {
-                    setStatus("loading");
-                    setError(null);
-                    setLoadAttempt((value) => value + 1);
-                  }}
-                >
-                  Retry loading review
-                </Button>
-              </div>
+      {/* Error State */}
+      {status === "error" && (
+        <div className="flex-1 bg-[#f7f4ef] p-4 sm:p-8">
+          <div className="mx-auto flex max-w-2xl items-start gap-4 rounded-xl border border-rose-200 bg-white p-6 shadow-sm">
+            <ShieldAlert className="h-6 w-6 shrink-0 text-rose-500" />
+            <div>
+              <h3 className="text-lg font-bold tracking-tight text-[#111827]">
+                Unable to load review
+              </h3>
+              <p className="mt-1 text-xs font-normal text-[#8a7f72]">{error}</p>
+              <Button
+                className="mt-4"
+                onClick={() => {
+                  setStatus("loading");
+                  setError(null);
+                  setLoadAttempt((value) => value + 1);
+                }}
+              >
+                Retry loading review
+              </Button>
             </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Main Content Layout */}
-        {status === "ready" && detail && (
-          <div className="flex flex-1 flex-col lg:flex-row min-h-0 overflow-hidden bg-[#f7f4ef]">
-            {/* Grouped issue navigation */}
+      {/* Main Content Layout */}
+      {status === "ready" && detail && (
+        <div
+          className={
+            pdf
+              ? "hidden"
+              : "flex flex-1 flex-col lg:flex-row min-h-0 overflow-hidden bg-[#f7f4ef]"
+          }
+        >
+          {/* Grouped issue navigation */}
+          {(!quick || reviewMode === "mismatches") && (
             <aside className="flex min-h-0 shrink-0 flex-col border-b border-[#e0d8cc] bg-white lg:w-60 lg:border-b-0 lg:border-r">
               {/* Desktop Only: Case Meta Summary */}
               <div className="hidden">
@@ -1477,7 +1595,7 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
                   </p>
                 </div>
 
-                {hasInvoice && (
+                {hasInvoice && !quick && (
                   <div className="border-b border-[#ece6dc] bg-white p-2">
                     <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#e0d8cc] bg-[#ede6d9]/60 p-1">
                       <button
@@ -1653,611 +1771,637 @@ export function CaseMismatchPage({ caseId }: { caseId: string }) {
                 )}
               </div>
             </aside>
+          )}
 
-            {/* Main Detail Content */}
-            <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#f7f4ef]">
-              <div className="flex-1 overflow-y-auto">
-                {sapOpened ? (
+          {/* Main Detail Content */}
+          <main className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#f7f4ef]">
+            <div className="flex-1 overflow-y-auto">
+              {sapOpened ? (
+                <div
+                  className={reviewMode === "sap" ? "contents" : "hidden"}
+                  aria-hidden={reviewMode !== "sap"}
+                >
                   <div
-                    className={reviewMode === "sap" ? "contents" : "hidden"}
-                    aria-hidden={reviewMode !== "sap"}
+                    inert={quick?.busy}
+                    className={
+                      quick
+                        ? "w-full"
+                        : "mx-auto w-full max-w-6xl px-4 py-3 sm:px-6 sm:py-4 lg:px-8"
+                    }
                   >
-                    <div className="mx-auto w-full max-w-6xl px-4 py-3 sm:px-6 sm:py-4 lg:px-8">
-                      <SapMatchPanel
-                        caseId={caseId}
-                        onReviewKindChange={handleReviewKind}
-                        approvalBlockedReason={issuesBlockReason}
-                        onOpenIssues={() => setReviewMode("mismatches")}
-                        onMatchFinished={refreshDetail}
-                        onCaseDecided={async () => {
-                          invalidateSapMatchCache(caseId);
-                          setDetail(await fetchCaseDetail(caseId));
-                        }}
-                      />
+                    <SapMatchPanel
+                      caseId={caseId}
+                      onReviewKindChange={handleReviewKind}
+                      key={revision}
+                      quick={quick ? { ...quick, footer } : undefined}
+                      approvalBlockedReason={block}
+                      onOpenIssues={() => setReviewMode("mismatches")}
+                      onMatchFinished={refreshDetail}
+                      onCaseDecided={
+                        quick
+                          ? refreshDetail
+                          : async () => {
+                              invalidateSapMatchCache(caseId);
+                              setDetail(await fetchCaseDetail(caseId));
+                            }
+                      }
+                    />
+                  </div>
+                </div>
+              ) : null}
+              {reviewMode === "mismatches" ? (
+                <div className="mx-auto w-full max-w-6xl px-4 py-3 sm:px-6 sm:py-4 lg:px-8">
+                  {visibleMismatches.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-[#e0d8cc] bg-white p-12 text-center shadow-sm mt-8">
+                      <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl border border-[#ded8d0] bg-[#fbfaf8] text-[#2d6a4f]">
+                        <CheckCircle2 className="h-6 w-6" />
+                      </div>
+                      <h2 className="text-lg font-bold tracking-tight text-[#111827]">
+                        All clear
+                      </h2>
+                      <p className="mt-1 text-xs font-normal text-[#8a7f72]">
+                        No value conflicts were found across the documents in
+                        this case.
+                      </p>
                     </div>
-                  </div>
-                ) : null}
-                {reviewMode === "mismatches" ? (
-                  <div className="mx-auto w-full max-w-6xl px-4 py-3 sm:px-6 sm:py-4 lg:px-8">
-                    {visibleMismatches.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center rounded-2xl border border-[#e0d8cc] bg-white p-12 text-center shadow-sm mt-8">
-                        <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl border border-[#ded8d0] bg-[#fbfaf8] text-[#2d6a4f]">
-                          <CheckCircle2 className="h-6 w-6" />
-                        </div>
-                        <h2 className="text-lg font-bold tracking-tight text-[#111827]">
-                          All clear
-                        </h2>
-                        <p className="mt-1 text-xs font-normal text-[#8a7f72]">
-                          No value conflicts were found across the documents in
-                          this case.
-                        </p>
-                      </div>
-                    ) : activeMismatch ? (
-                      <article className="min-w-0">
-                        <div className="border-b border-[#ded8d0] py-3">
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                            <div className="min-w-0">
-                              <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs font-normal text-[#8a7f72]">
-                                <span>
-                                  {(
-                                    activeGroup?.label ?? "Review group"
-                                  ).replace(" / ", " & ")}
-                                </span>
-                              </div>
-                              <h2 className="text-lg font-bold tracking-tight text-[#111827] sm:text-xl">
-                                {activeIssueDisplayTitle}
-                              </h2>
-                            </div>
-                            <span
-                              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shadow-sm ${getMismatchResolutionClassName(activeMismatch.resolutionStatus)}`}
-                            >
-                              <span
-                                className={`h-1.5 w-1.5 rounded-full ${activeMismatch.resolutionStatus === "accepted" ? "bg-[#2d6a4f]" : activeMismatch.resolutionStatus === "rejected" ? "bg-[#b91c1c]" : "bg-[#b45309]"}`}
-                              />
-                              {getMismatchResolutionLabel(
-                                activeMismatch.resolutionStatus,
-                              )}
-                            </span>
-                          </div>
-
-                          {activeIssueHint && !activeIsEWayValidity ? (
-                            <div className="mt-3 border-l-2 border-[#cdbfae] py-0.5 pl-3 text-xs font-normal leading-5 text-[#5b4b3d]">
-                              {activeIssueHint}
-                            </div>
-                          ) : null}
-                        </div>
-
-                        {activeIsUnrelatedDocument ? (
-                          <div className="overflow-x-auto border-b border-[#ded8d0]">
-                            <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
-                              <thead>
-                                <tr className="border-b border-[#e0d8cc] text-xs font-semibold tracking-wide text-[#3d3530]">
-                                  <th className="w-44 px-3 py-3">
-                                    Supporting difference
-                                  </th>
-                                  {activeUnrelatedDocuments.map((evidence) => (
-                                    <th
-                                      key={`unrelated-heading-${evidence.key}`}
-                                      className="w-40 min-w-[10rem] px-3 py-3 align-bottom"
-                                    >
-                                      <div className="break-words leading-4">
-                                        {getEvidenceDocumentRole(
-                                          evidence.document,
-                                        )}
-                                      </div>
-                                      <div
-                                        className={`mt-1 text-[10px] font-medium ${evidence.isOutlier ? "text-[#8c1d18]" : "text-[#2d6a4f]"}`}
-                                      >
-                                        {evidence.isOutlier
-                                          ? "Unrelated source"
-                                          : "Packet evidence"}
-                                      </div>
-                                    </th>
-                                  ))}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {activeUnrelatedFields.map((fieldName) => (
-                                  <tr
-                                    key={fieldName}
-                                    className="border-b border-[#ece6dc]"
-                                  >
-                                    <td className="border-l-4 border-[#b91c1c] px-3 py-3 font-semibold text-[#3d3530]">
-                                      {getFieldLabel(fieldName)}
-                                    </td>
-                                    {activeUnrelatedDocuments.map(
-                                      (documentEvidence) => {
-                                        const evidence = activeEvidence.find(
-                                          (entry) =>
-                                            entry.evidenceField === fieldName &&
-                                            (entry.docId ||
-                                              entry.document?.id) ===
-                                              (documentEvidence.docId ||
-                                                documentEvidence.document?.id),
-                                        );
-                                        return (
-                                          <td
-                                            key={`${documentEvidence.key}-${fieldName}`}
-                                            className={`max-w-[12rem] break-words px-3 py-3 align-top font-medium ${documentEvidence.isOutlier ? "bg-[#fbf0ef] text-[#8c1d18]" : "text-[#111827]"}`}
-                                          >
-                                            {evidence ? (
-                                              displayValue(evidence.value)
-                                            ) : (
-                                              <span className="text-[#b5aaa0]">
-                                                —
-                                              </span>
-                                            )}
-                                            {evidence ? (
-                                              <div className="mt-1 text-[11px] font-normal text-[#8a7f72]">
-                                                {getDocumentPageLabel(
-                                                  evidence.document,
-                                                )}
-                                              </div>
-                                            ) : null}
-                                          </td>
-                                        );
-                                      },
-                                    )}
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        ) : activeIsSingleDocumentIssue ? (
-                          <div className="space-y-4 py-4">
-                            {activeIsEWayValidity ? (
-                              <EWayBillValidityCard
-                                printedValidity={String(
-                                  activeEvidence[0]?.value ?? "",
-                                )}
-                                billNumber={
-                                  typeof activeEvidence[0]?.document
-                                    ?.extractedFields.eWayBillNumber ===
-                                  "string"
-                                    ? activeEvidence[0].document.extractedFields
-                                        .eWayBillNumber
-                                    : undefined
-                                }
-                              />
-                            ) : (
-                              <div className="border-y border-[#f2c7c4] bg-[#fbf0ef] px-3 py-3">
-                                <div className="text-xs font-semibold text-[#8c1d18]">
-                                  {activeTaxValidationIssue
-                                    ? "Tax check failed"
-                                    : "Issue found"}
-                                </div>
-                                <div className="mt-1.5 text-[13px] font-medium leading-5 text-[#8c1d18]">
-                                  {activeTaxValidationIssue
-                                    ? activeTaxValidationIssue.summary
-                                    : formatMismatchValue(
-                                        activeMismatch.fieldName,
-                                        activeEvidence[0]?.value,
-                                        getEvidenceDocumentRole(
-                                          activeEvidence[0]?.document,
-                                        ),
-                                      )}
-                                </div>
-                                {activeTaxValidationIssue ? (
-                                  <>
-                                    <div className="mt-3 grid gap-2 sm:grid-cols-4">
-                                      <div className="rounded-md bg-white px-2.5 py-2">
-                                        <div className="text-[10px] font-semibold tracking-wide text-[#8a7f72]">
-                                          Taxable
-                                        </div>
-                                        <div className="mt-0.5 text-[13px] font-medium text-[#111827]">
-                                          {formatTaxAmount(
-                                            activeTaxValidationIssue.taxableAmount,
-                                          )}
-                                        </div>
-                                      </div>
-                                      <div className="rounded-md bg-white px-2.5 py-2">
-                                        <div className="text-[10px] font-semibold tracking-wide text-[#8a7f72]">
-                                          Expected tax
-                                        </div>
-                                        <div className="mt-0.5 text-[13px] font-medium text-[#111827]">
-                                          {formatTaxAmount(
-                                            activeTaxValidationIssue.expectedTax,
-                                          )}
-                                        </div>
-                                      </div>
-                                      <div className="rounded-md bg-white px-2.5 py-2">
-                                        <div className="text-[10px] font-semibold tracking-wide text-[#8a7f72]">
-                                          Extracted tax
-                                        </div>
-                                        <div className="mt-0.5 text-[13px] font-medium text-[#111827]">
-                                          {formatTaxAmount(
-                                            activeTaxValidationIssue.actualTax,
-                                          )}
-                                        </div>
-                                      </div>
-                                      <div className="rounded-md bg-white px-2.5 py-2">
-                                        <div className="text-[10px] font-semibold tracking-wide text-[#8a7f72]">
-                                          Difference
-                                        </div>
-                                        <div className="mt-0.5 text-[13px] font-medium text-[#111827]">
-                                          {activeTaxValidationIssue.difference ===
-                                          null
-                                            ? "-"
-                                            : `${formatTaxAmount(Math.abs(activeTaxValidationIssue.difference))} ${activeTaxValidationIssue.difference < 0 ? "short" : "extra"}`}
-                                        </div>
-                                      </div>
-                                    </div>
-                                    {(activeTaxValidationIssue.rule ||
-                                      activeTaxValidationIssue.condition) && (
-                                      <div className="mt-2 rounded-md bg-white px-2.5 py-1.5 text-[11px] font-normal leading-4 text-[#5b4b3d]">
-                                        {activeTaxValidationIssue.condition ? (
-                                          <span>
-                                            {activeTaxValidationIssue.condition}
-                                            .{" "}
-                                          </span>
-                                        ) : null}
-                                        {activeTaxValidationIssue.rule ? (
-                                          <span>
-                                            Expected rule:{" "}
-                                            {activeTaxValidationIssue.rule}.
-                                          </span>
-                                        ) : null}
-                                      </div>
-                                    )}
-                                  </>
-                                ) : null}
-                              </div>
-                            )}
-
-                            {activeEvidence[0]?.document ? (
-                              <div className="grid gap-2 border-y border-[#e0d8cc] px-3 py-2 text-[13px] sm:grid-cols-2">
-                                <div className="min-w-0">
-                                  <span className="mr-2 text-xs font-semibold text-[#8a7f72]">
-                                    Document
-                                  </span>
-                                  <span className="font-medium text-[#111827]">
-                                    {getEvidenceDocumentRole(
-                                      activeEvidence[0]?.document,
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="min-w-0">
-                                  <span className="mr-2 text-xs font-semibold text-[#8a7f72]">
-                                    Source
-                                  </span>
-                                  <span
-                                    className="inline-block max-w-full truncate align-bottom font-medium text-[#111827]"
-                                    title={getDocumentSourceLabel(
-                                      activeEvidence[0]?.document,
-                                    )}
-                                  >
-                                    {getCompactSourceLabel(
-                                      activeEvidence[0]?.document,
-                                    )}
-                                  </span>
-                                </div>
-                              </div>
-                            ) : null}
-
-                            {!activeIsEWayValidity &&
-                            activeSingleIssueRows.length > 0 ? (
-                              <div className="border-y border-[#e0d8cc]">
-                                <div className="border-b border-[#ece6dc] bg-[#fbfaf8] px-3 py-2 text-xs font-semibold text-[#3d3530]">
-                                  Useful context
-                                </div>
-                                <div className="divide-y divide-[#ece6dc]">
-                                  {activeSingleIssueRows.map((row) => (
-                                    <div
-                                      key={row.key}
-                                      className="grid gap-2 px-3 py-2 text-xs sm:grid-cols-[180px_1fr]"
-                                    >
-                                      <div className="font-normal text-[#8a7f72]">
-                                        {row.label}
-                                      </div>
-                                      <div className="font-medium text-[#111827]">
-                                        {displayValue(row.value)}
-                                      </div>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            ) : null}
-                          </div>
-                        ) : (
-                          <div className="overflow-x-auto border-b border-[#ded8d0]">
-                            <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
-                              <thead>
-                                <tr className="border-b border-[#e0d8cc] bg-transparent text-xs font-semibold tracking-wide text-[#3d3530]">
-                                  <th className="w-44 px-3 py-3">Field</th>
-                                  {activeEvidence.map((evidence) => (
-                                    <th
-                                      key={evidence.key}
-                                      className="w-36 min-w-[9rem] max-w-[10rem] px-3 py-3 align-bottom"
-                                    >
-                                      <div className="whitespace-normal break-words leading-4">
-                                        {getEvidenceDocumentRole(
-                                          evidence.document,
-                                        )}
-                                      </div>
-                                    </th>
-                                  ))}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                <tr className="border-b border-[#f2c7c4] bg-[#fbf0ef]">
-                                  <td className="border-l-4 border-[#b91c1c] px-3 py-3 font-semibold text-[#3d3530]">
-                                    {activeFieldLabel}
-                                  </td>
-                                  {activeEvidence.map((evidence) => (
-                                    <td
-                                      key={evidence.key}
-                                      className="max-w-[10rem] break-words px-3 py-3 align-top font-semibold text-[#8c1d18]"
-                                    >
-                                      <span className="break-all">
-                                        {formatMismatchValue(
-                                          activeMismatch.fieldName,
-                                          evidence.value,
-                                          getEvidenceDocumentRole(
-                                            evidence.document,
-                                          ),
-                                        )}
-                                      </span>
-                                      <div className="mt-1 whitespace-nowrap text-[11px] font-normal text-[#8a7f72]">
-                                        {getDocumentPageLabel(
-                                          evidence.document,
-                                        )}
-                                      </div>
-                                    </td>
-                                  ))}
-                                </tr>
-                                {uniqueStrings(
-                                  activeEvidence.flatMap((evidence) =>
-                                    evidence.contextRows
-                                      .filter(
-                                        (row) =>
-                                          !row.emphasis &&
-                                          row.key !== activeMismatch.fieldName,
-                                      )
-                                      .map((row) => row.key),
-                                  ),
-                                )
-                                  .slice(0, 5)
-                                  .map((contextKey) => {
-                                    const label =
-                                      activeEvidence
-                                        .flatMap(
-                                          (evidence) => evidence.contextRows,
-                                        )
-                                        .find((row) => row.key === contextKey)
-                                        ?.label ?? getFieldLabel(contextKey);
-                                    return (
-                                      <tr
-                                        key={contextKey}
-                                        className="border-b border-[#ece6dc]"
-                                      >
-                                        <td className="px-3 py-3 font-semibold text-[#3d3530]">
-                                          {label}
-                                        </td>
-                                        {activeEvidence.map((evidence) => {
-                                          const row = evidence.contextRows.find(
-                                            (entry) => entry.key === contextKey,
-                                          );
-                                          return (
-                                            <td
-                                              key={`${evidence.key}-${contextKey}`}
-                                              className="max-w-[10rem] break-all px-3 py-3 font-normal text-[#111827]"
-                                            >
-                                              {row ? (
-                                                displayValue(row.value)
-                                              ) : (
-                                                <span className="text-[#b5aaa0]">
-                                                  —
-                                                </span>
-                                              )}
-                                            </td>
-                                          );
-                                        })}
-                                      </tr>
-                                    );
-                                  })}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                      </article>
-                    ) : (
-                      <div className="flex h-[400px] items-center justify-center text-center text-xs font-normal text-[#8a7f72]">
-                        Select an issue from the list to review conflicting
-                        values.
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-
-              {reviewMode === "mismatches" &&
-                visibleMismatches.length > 0 &&
-                activeMismatch && (
-                  <footer className="z-20 shrink-0 border-t border-[#e0d8cc] bg-[#fbfaf8]/95 px-4 py-3 shadow-[0_-8px_24px_rgba(45,36,28,0.06)] backdrop-blur sm:px-6 lg:px-8">
-                    <div className="mx-auto flex max-w-5xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2.5">
-                          <span
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
-                              detail.case.status === "accepted"
-                                ? "bg-[#eaf7f0] text-[#1b4332]"
-                                : detail.case.status === "rejected"
-                                  ? "bg-[#fbefee] text-[#8c1d18]"
-                                  : "bg-[#f1ece4] text-[#5f554b]"
-                            }`}
-                            aria-hidden="true"
-                          >
-                            {detail.case.status === "accepted" ? (
-                              <Check className="h-3.5 w-3.5" />
-                            ) : detail.case.status === "rejected" ? (
-                              <X className="h-3.5 w-3.5" />
-                            ) : (
-                              <span className="text-[11px] font-semibold">
-                                {pendingMismatchCount}
-                              </span>
-                            )}
-                          </span>
+                  ) : activeMismatch ? (
+                    <article className="min-w-0">
+                      <div className="border-b border-[#ded8d0] py-3">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                           <div className="min-w-0">
-                            <div className="text-xs font-semibold text-[#2d2722]">
-                              {detail.case.status === "accepted"
-                                ? "Review complete"
-                                : detail.case.status === "rejected"
-                                  ? "Case rejected"
-                                  : selectedPendingMismatchIds.length > 0
-                                    ? `${selectedPendingMismatchIds.length} selected`
-                                    : `${pendingMismatchCount} ${pendingMismatchCount === 1 ? "issue" : "issues"} to review`}
+                            <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs font-normal text-[#8a7f72]">
+                              <span>
+                                {(activeGroup?.label ?? "Review group").replace(
+                                  " / ",
+                                  " & ",
+                                )}
+                              </span>
                             </div>
-                            <div className="mt-0.5 text-[11px] text-[#8a7f72]">
-                              {detail.case.status === "accepted"
-                                ? `${acceptedMismatchCount} ${acceptedMismatchCount === 1 ? "issue" : "issues"} accepted`
-                                : detail.case.status === "rejected"
-                                  ? `${rejectedMismatchCount} rejected · ${acceptedMismatchCount} accepted`
-                                  : `${acceptedMismatchCount} accepted · ${rejectedMismatchCount} rejected`}
-                            </div>
+                            <h2 className="text-lg font-bold tracking-tight text-[#111827] sm:text-xl">
+                              {activeIssueDisplayTitle}
+                            </h2>
                           </div>
-                        </div>
-                        {decisionStatus === "error" && decisionError && (
-                          <div className="mt-1 text-xs font-medium text-[#8c1d18]">
-                            {decisionError}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 flex-wrap justify-end gap-2">
-                        {activeMismatch.fieldName ===
-                          DOCUMENT_READABILITY_FIELD && !isCaseFinal ? (
-                          <div className="max-w-lg text-xs font-normal text-[#5b4b3d]">
-                            Approval is blocked. Replace this page with a clear
-                            copy and analyze the case again.
-                          </div>
-                        ) : selectedPendingMismatchIds.length > 0 &&
-                          !isCaseFinal ? (
-                          <>
-                            <Button
-                              className="rounded-lg border-[#ded8d0] bg-[#fbfaf8] text-xs font-medium text-[#3d3530] hover:bg-[#ede6d9] shadow-sm"
-                              disabled={decisionStatus === "updating"}
-                              onClick={handleClearSelected}
-                              variant="outline"
-                            >
-                              Clear
-                            </Button>
-                            <Button
-                              variant="outline"
-                              className="rounded-lg border-[#f2c7c4] bg-[#fbf0ef] text-xs font-medium text-[#8c1d18] hover:bg-[#f2c7c4]/50 shadow-sm"
-                              disabled={decisionStatus === "updating"}
-                              onClick={() => {
-                                void handleBulkMismatchDecision("rejected");
-                              }}
-                            >
-                              {decisionStatus === "updating" ? (
-                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              ) : (
-                                <X className="mr-2 h-4 w-4" />
-                              )}
-                              Reject Selected
-                            </Button>
-                            <Button
-                              className="rounded-lg bg-[#2b1a10] text-xs font-medium text-white hover:bg-[#3b271a] shadow-sm"
-                              disabled={decisionStatus === "updating"}
-                              onClick={() => {
-                                void handleBulkMismatchDecision("accepted");
-                              }}
-                            >
-                              {decisionStatus === "updating" ? (
-                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              ) : (
-                                <Check className="mr-2 h-4 w-4" />
-                              )}
-                              Accept Selected
-                            </Button>
-                          </>
-                        ) : isActiveMismatchPending && !isCaseFinal ? (
-                          <>
-                            <Button
-                              className="rounded-lg border-[#ded8d0] bg-[#fbfaf8] text-xs font-medium text-[#3d3530] hover:bg-[#ede6d9] shadow-sm"
-                              disabled={
-                                decisionStatus === "updating" ||
-                                pendingVisibleMismatchIds.length === 0
-                              }
-                              onClick={handleSelectAllPending}
-                              variant="outline"
-                            >
-                              Select all
-                            </Button>
-                            <Button
-                              variant="outline"
-                              className="rounded-lg border-[#f2c7c4] bg-[#fbf0ef] text-xs font-medium text-[#8c1d18] hover:bg-[#f2c7c4]/50 shadow-sm"
-                              disabled={decisionStatus === "updating"}
-                              onClick={() => handleMismatchDecision("rejected")}
-                            >
-                              {decisionStatus === "updating" ? (
-                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              ) : (
-                                <X className="mr-2 h-4 w-4" />
-                              )}
-                              {activeMismatch.fieldName ===
-                              DOCUMENT_REQUIREMENTS_FIELD
-                                ? "Documents needed"
-                                : "Reject Issue"}
-                            </Button>
-                            <Button
-                              className="rounded-lg bg-[#2b1a10] text-xs font-medium text-white hover:bg-[#3b271a] shadow-sm"
-                              disabled={decisionStatus === "updating"}
-                              onClick={() => handleMismatchDecision("accepted")}
-                            >
-                              {decisionStatus === "updating" ? (
-                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              ) : (
-                                <Check className="mr-2 h-4 w-4" />
-                              )}
-                              {activeMismatch.fieldName ===
-                              DOCUMENT_REQUIREMENTS_FIELD
-                                ? "Not required"
-                                : "Accept Issue"}
-                            </Button>
-                          </>
-                        ) : !isActiveMismatchPending && !isCaseFinal ? (
-                          <>
-                            <Button
-                              className="rounded-lg border-[#ded8d0] bg-[#fbfaf8] text-xs font-medium text-[#3d3530] hover:bg-[#ede6d9] shadow-sm"
-                              disabled={decisionStatus === "updating"}
-                              onClick={() =>
-                                handleMismatchDecision(
-                                  activeMismatch.resolutionStatus === "accepted"
-                                    ? "rejected"
-                                    : "accepted",
-                                )
-                              }
-                              variant="outline"
-                            >
-                              {decisionStatus === "updating" && (
-                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              )}
-                              {activeMismatch.resolutionStatus === "accepted"
-                                ? "Change to rejected"
-                                : "Change to accepted"}
-                            </Button>
-                          </>
-                        ) : (
                           <span
-                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium uppercase tracking-wide ${getMismatchResolutionClassName(activeMismatch.resolutionStatus)}`}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shadow-sm ${getMismatchResolutionClassName(activeMismatch.resolutionStatus)}`}
                           >
                             <span
-                              className={`h-1.5 w-1.5 rounded-full ${activeMismatch.resolutionStatus === "accepted" ? "bg-[#2d6a4f]" : "bg-[#b91c1c]"}`}
+                              className={`h-1.5 w-1.5 rounded-full ${activeMismatch.resolutionStatus === "accepted" ? "bg-[#2d6a4f]" : activeMismatch.resolutionStatus === "rejected" ? "bg-[#b91c1c]" : "bg-[#b45309]"}`}
                             />
                             {getMismatchResolutionLabel(
                               activeMismatch.resolutionStatus,
                             )}
                           </span>
-                        )}
+                        </div>
+
+                        {activeIssueHint && !activeIsEWayValidity ? (
+                          <div className="mt-3 border-l-2 border-[#cdbfae] py-0.5 pl-3 text-xs font-normal leading-5 text-[#5b4b3d]">
+                            {activeIssueHint}
+                          </div>
+                        ) : null}
                       </div>
+
+                      {activeIsUnrelatedDocument ? (
+                        <div className="overflow-x-auto border-b border-[#ded8d0]">
+                          <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
+                            <thead>
+                              <tr className="border-b border-[#e0d8cc] text-xs font-semibold tracking-wide text-[#3d3530]">
+                                <th className="w-44 px-3 py-3">
+                                  Supporting difference
+                                </th>
+                                {activeUnrelatedDocuments.map((evidence) => (
+                                  <th
+                                    key={`unrelated-heading-${evidence.key}`}
+                                    className="w-40 min-w-[10rem] px-3 py-3 align-bottom"
+                                  >
+                                    <div className="break-words leading-4">
+                                      {getEvidenceDocumentRole(
+                                        evidence.document,
+                                      )}
+                                    </div>
+                                    <div
+                                      className={`mt-1 text-[10px] font-medium ${evidence.isOutlier ? "text-[#8c1d18]" : "text-[#2d6a4f]"}`}
+                                    >
+                                      {evidence.isOutlier
+                                        ? "Unrelated source"
+                                        : "Packet evidence"}
+                                    </div>
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {activeUnrelatedFields.map((fieldName) => (
+                                <tr
+                                  key={fieldName}
+                                  className="border-b border-[#ece6dc]"
+                                >
+                                  <td className="border-l-4 border-[#b91c1c] px-3 py-3 font-semibold text-[#3d3530]">
+                                    {getFieldLabel(fieldName)}
+                                  </td>
+                                  {activeUnrelatedDocuments.map(
+                                    (documentEvidence) => {
+                                      const evidence = activeEvidence.find(
+                                        (entry) =>
+                                          entry.evidenceField === fieldName &&
+                                          (entry.docId ||
+                                            entry.document?.id) ===
+                                            (documentEvidence.docId ||
+                                              documentEvidence.document?.id),
+                                      );
+                                      return (
+                                        <td
+                                          key={`${documentEvidence.key}-${fieldName}`}
+                                          className={`max-w-[12rem] break-words px-3 py-3 align-top font-medium ${documentEvidence.isOutlier ? "bg-[#fbf0ef] text-[#8c1d18]" : "text-[#111827]"}`}
+                                        >
+                                          {evidence ? (
+                                            displayValue(evidence.value)
+                                          ) : (
+                                            <span className="text-[#b5aaa0]">
+                                              —
+                                            </span>
+                                          )}
+                                          {evidence ? (
+                                            <div className="mt-1 text-[11px] font-normal text-[#8a7f72]">
+                                              {getDocumentPageLabel(
+                                                evidence.document,
+                                              )}
+                                            </div>
+                                          ) : null}
+                                        </td>
+                                      );
+                                    },
+                                  )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : activeIsSingleDocumentIssue ? (
+                        <div className="space-y-4 py-4">
+                          {activeIsEWayValidity ? (
+                            <EWayBillValidityCard
+                              printedValidity={String(
+                                activeEvidence[0]?.value ?? "",
+                              )}
+                              billNumber={
+                                typeof activeEvidence[0]?.document
+                                  ?.extractedFields.eWayBillNumber === "string"
+                                  ? activeEvidence[0].document.extractedFields
+                                      .eWayBillNumber
+                                  : undefined
+                              }
+                            />
+                          ) : (
+                            <div className="border-y border-[#f2c7c4] bg-[#fbf0ef] px-3 py-3">
+                              <div className="text-xs font-semibold text-[#8c1d18]">
+                                {activeTaxValidationIssue
+                                  ? "Tax check failed"
+                                  : "Issue found"}
+                              </div>
+                              <div className="mt-1.5 text-[13px] font-medium leading-5 text-[#8c1d18]">
+                                {activeTaxValidationIssue
+                                  ? activeTaxValidationIssue.summary
+                                  : formatMismatchValue(
+                                      activeMismatch.fieldName,
+                                      activeEvidence[0]?.value,
+                                      getEvidenceDocumentRole(
+                                        activeEvidence[0]?.document,
+                                      ),
+                                    )}
+                              </div>
+                              {activeTaxValidationIssue ? (
+                                <>
+                                  <div className="mt-3 grid gap-2 sm:grid-cols-4">
+                                    <div className="rounded-md bg-white px-2.5 py-2">
+                                      <div className="text-[10px] font-semibold tracking-wide text-[#8a7f72]">
+                                        Taxable
+                                      </div>
+                                      <div className="mt-0.5 text-[13px] font-medium text-[#111827]">
+                                        {formatTaxAmount(
+                                          activeTaxValidationIssue.taxableAmount,
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="rounded-md bg-white px-2.5 py-2">
+                                      <div className="text-[10px] font-semibold tracking-wide text-[#8a7f72]">
+                                        Expected tax
+                                      </div>
+                                      <div className="mt-0.5 text-[13px] font-medium text-[#111827]">
+                                        {formatTaxAmount(
+                                          activeTaxValidationIssue.expectedTax,
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="rounded-md bg-white px-2.5 py-2">
+                                      <div className="text-[10px] font-semibold tracking-wide text-[#8a7f72]">
+                                        Extracted tax
+                                      </div>
+                                      <div className="mt-0.5 text-[13px] font-medium text-[#111827]">
+                                        {formatTaxAmount(
+                                          activeTaxValidationIssue.actualTax,
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="rounded-md bg-white px-2.5 py-2">
+                                      <div className="text-[10px] font-semibold tracking-wide text-[#8a7f72]">
+                                        Difference
+                                      </div>
+                                      <div className="mt-0.5 text-[13px] font-medium text-[#111827]">
+                                        {activeTaxValidationIssue.difference ===
+                                        null
+                                          ? "-"
+                                          : `${formatTaxAmount(Math.abs(activeTaxValidationIssue.difference))} ${activeTaxValidationIssue.difference < 0 ? "short" : "extra"}`}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {(activeTaxValidationIssue.rule ||
+                                    activeTaxValidationIssue.condition) && (
+                                    <div className="mt-2 rounded-md bg-white px-2.5 py-1.5 text-[11px] font-normal leading-4 text-[#5b4b3d]">
+                                      {activeTaxValidationIssue.condition ? (
+                                        <span>
+                                          {activeTaxValidationIssue.condition}
+                                          .{" "}
+                                        </span>
+                                      ) : null}
+                                      {activeTaxValidationIssue.rule ? (
+                                        <span>
+                                          Expected rule:{" "}
+                                          {activeTaxValidationIssue.rule}.
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  )}
+                                </>
+                              ) : null}
+                            </div>
+                          )}
+
+                          {activeEvidence[0]?.document ? (
+                            <div className="grid gap-2 border-y border-[#e0d8cc] px-3 py-2 text-[13px] sm:grid-cols-2">
+                              <div className="min-w-0">
+                                <span className="mr-2 text-xs font-semibold text-[#8a7f72]">
+                                  Document
+                                </span>
+                                <span className="font-medium text-[#111827]">
+                                  {getEvidenceDocumentRole(
+                                    activeEvidence[0]?.document,
+                                  )}
+                                </span>
+                              </div>
+                              <div className="min-w-0">
+                                <span className="mr-2 text-xs font-semibold text-[#8a7f72]">
+                                  Source
+                                </span>
+                                <span
+                                  className="inline-block max-w-full truncate align-bottom font-medium text-[#111827]"
+                                  title={getDocumentSourceLabel(
+                                    activeEvidence[0]?.document,
+                                  )}
+                                >
+                                  {getCompactSourceLabel(
+                                    activeEvidence[0]?.document,
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {!activeIsEWayValidity &&
+                          activeSingleIssueRows.length > 0 ? (
+                            <div className="border-y border-[#e0d8cc]">
+                              <div className="border-b border-[#ece6dc] bg-[#fbfaf8] px-3 py-2 text-xs font-semibold text-[#3d3530]">
+                                Useful context
+                              </div>
+                              <div className="divide-y divide-[#ece6dc]">
+                                {activeSingleIssueRows.map((row) => (
+                                  <div
+                                    key={row.key}
+                                    className="grid gap-2 px-3 py-2 text-xs sm:grid-cols-[180px_1fr]"
+                                  >
+                                    <div className="font-normal text-[#8a7f72]">
+                                      {row.label}
+                                    </div>
+                                    <div className="font-medium text-[#111827]">
+                                      {displayValue(row.value)}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto border-b border-[#ded8d0]">
+                          <table className="w-full min-w-[640px] border-collapse text-left text-[13px]">
+                            <thead>
+                              <tr className="border-b border-[#e0d8cc] bg-transparent text-xs font-semibold tracking-wide text-[#3d3530]">
+                                <th className="w-44 px-3 py-3">Field</th>
+                                {activeEvidence.map((evidence) => (
+                                  <th
+                                    key={evidence.key}
+                                    className="w-36 min-w-[9rem] max-w-[10rem] px-3 py-3 align-bottom"
+                                  >
+                                    <div className="whitespace-normal break-words leading-4">
+                                      {getEvidenceDocumentRole(
+                                        evidence.document,
+                                      )}
+                                    </div>
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr className="border-b border-[#f2c7c4] bg-[#fbf0ef]">
+                                <td className="border-l-4 border-[#b91c1c] px-3 py-3 font-semibold text-[#3d3530]">
+                                  {activeFieldLabel}
+                                </td>
+                                {activeEvidence.map((evidence) => (
+                                  <td
+                                    key={evidence.key}
+                                    className="max-w-[10rem] break-words px-3 py-3 align-top font-semibold text-[#8c1d18]"
+                                  >
+                                    <span className="break-all">
+                                      {formatMismatchValue(
+                                        activeMismatch.fieldName,
+                                        evidence.value,
+                                        getEvidenceDocumentRole(
+                                          evidence.document,
+                                        ),
+                                      )}
+                                    </span>
+                                    <div className="mt-1 whitespace-nowrap text-[11px] font-normal text-[#8a7f72]">
+                                      {getDocumentPageLabel(evidence.document)}
+                                    </div>
+                                  </td>
+                                ))}
+                              </tr>
+                              {uniqueStrings(
+                                activeEvidence.flatMap((evidence) =>
+                                  evidence.contextRows
+                                    .filter(
+                                      (row) =>
+                                        !row.emphasis &&
+                                        row.key !== activeMismatch.fieldName,
+                                    )
+                                    .map((row) => row.key),
+                                ),
+                              )
+                                .slice(0, 5)
+                                .map((contextKey) => {
+                                  const label =
+                                    activeEvidence
+                                      .flatMap(
+                                        (evidence) => evidence.contextRows,
+                                      )
+                                      .find((row) => row.key === contextKey)
+                                      ?.label ?? getFieldLabel(contextKey);
+                                  return (
+                                    <tr
+                                      key={contextKey}
+                                      className="border-b border-[#ece6dc]"
+                                    >
+                                      <td className="px-3 py-3 font-semibold text-[#3d3530]">
+                                        {label}
+                                      </td>
+                                      {activeEvidence.map((evidence) => {
+                                        const row = evidence.contextRows.find(
+                                          (entry) => entry.key === contextKey,
+                                        );
+                                        return (
+                                          <td
+                                            key={`${evidence.key}-${contextKey}`}
+                                            className="max-w-[10rem] break-all px-3 py-3 font-normal text-[#111827]"
+                                          >
+                                            {row ? (
+                                              displayValue(row.value)
+                                            ) : (
+                                              <span className="text-[#b5aaa0]">
+                                                —
+                                              </span>
+                                            )}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  );
+                                })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </article>
+                  ) : (
+                    <div className="flex h-[400px] items-center justify-center text-center text-xs font-normal text-[#8a7f72]">
+                      Select an issue from the list to review conflicting
+                      values.
                     </div>
-                  </footer>
-                )}
-            </main>
-          </div>
-        )}
-      </div>
-    </AppShell>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
+            {reviewMode === "mismatches" &&
+              visibleMismatches.length > 0 &&
+              activeMismatch && (
+                <footer className="z-20 shrink-0 border-t border-[#e0d8cc] bg-[#fbfaf8]/95 px-4 py-3 shadow-[0_-8px_24px_rgba(45,36,28,0.06)] backdrop-blur sm:px-6 lg:px-8">
+                  <div className="mx-auto flex max-w-5xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${
+                            detail.case.status === "accepted"
+                              ? "bg-[#eaf7f0] text-[#1b4332]"
+                              : detail.case.status === "rejected"
+                                ? "bg-[#fbefee] text-[#8c1d18]"
+                                : "bg-[#f1ece4] text-[#5f554b]"
+                          }`}
+                          aria-hidden="true"
+                        >
+                          {detail.case.status === "accepted" ? (
+                            <Check className="h-3.5 w-3.5" />
+                          ) : detail.case.status === "rejected" ? (
+                            <X className="h-3.5 w-3.5" />
+                          ) : (
+                            <span className="text-[11px] font-semibold">
+                              {pendingMismatchCount}
+                            </span>
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#2d2722]">
+                            {detail.case.status === "accepted"
+                              ? "Review complete"
+                              : detail.case.status === "rejected"
+                                ? "Case rejected"
+                                : selectedPendingMismatchIds.length > 0
+                                  ? `${selectedPendingMismatchIds.length} selected`
+                                  : `${pendingMismatchCount} ${pendingMismatchCount === 1 ? "issue" : "issues"} to review`}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[#8a7f72]">
+                            {detail.case.status === "accepted"
+                              ? `${acceptedMismatchCount} ${acceptedMismatchCount === 1 ? "issue" : "issues"} accepted`
+                              : detail.case.status === "rejected"
+                                ? `${rejectedMismatchCount} rejected · ${acceptedMismatchCount} accepted`
+                                : `${acceptedMismatchCount} accepted · ${rejectedMismatchCount} rejected`}
+                          </div>
+                        </div>
+                      </div>
+                      {decisionStatus === "error" && decisionError && (
+                        <div className="mt-1 text-xs font-medium text-[#8c1d18]">
+                          {decisionError}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                      {activeMismatch.fieldName ===
+                        DOCUMENT_READABILITY_FIELD && !isCaseFinal ? (
+                        <div className="max-w-lg text-xs font-normal text-[#5b4b3d]">
+                          Approval is blocked. Replace this page with a clear
+                          copy and analyze the case again.
+                        </div>
+                      ) : selectedPendingMismatchIds.length > 0 &&
+                        !isCaseFinal ? (
+                        <>
+                          <Button
+                            className="rounded-lg border-[#ded8d0] bg-[#fbfaf8] text-xs font-medium text-[#3d3530] hover:bg-[#ede6d9] shadow-sm"
+                            disabled={decisionStatus === "updating"}
+                            onClick={handleClearSelected}
+                            variant="outline"
+                          >
+                            Clear
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="rounded-lg border-[#f2c7c4] bg-[#fbf0ef] text-xs font-medium text-[#8c1d18] hover:bg-[#f2c7c4]/50 shadow-sm"
+                            disabled={decisionStatus === "updating"}
+                            onClick={() => {
+                              void handleBulkMismatchDecision("rejected");
+                            }}
+                          >
+                            {decisionStatus === "updating" ? (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            ) : (
+                              <X className="mr-2 h-4 w-4" />
+                            )}
+                            Reject Selected
+                          </Button>
+                          <Button
+                            className="rounded-lg bg-[#2b1a10] text-xs font-medium text-white hover:bg-[#3b271a] shadow-sm"
+                            disabled={decisionStatus === "updating"}
+                            onClick={() => {
+                              void handleBulkMismatchDecision("accepted");
+                            }}
+                          >
+                            {decisionStatus === "updating" ? (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            ) : (
+                              <Check className="mr-2 h-4 w-4" />
+                            )}
+                            Accept Selected
+                          </Button>
+                        </>
+                      ) : isActiveMismatchPending && !isCaseFinal ? (
+                        <>
+                          <Button
+                            className="rounded-lg border-[#ded8d0] bg-[#fbfaf8] text-xs font-medium text-[#3d3530] hover:bg-[#ede6d9] shadow-sm"
+                            disabled={
+                              decisionStatus === "updating" ||
+                              pendingVisibleMismatchIds.length === 0
+                            }
+                            onClick={handleSelectAllPending}
+                            variant="outline"
+                          >
+                            Select all
+                          </Button>
+                          <Button
+                            variant="outline"
+                            className="rounded-lg border-[#f2c7c4] bg-[#fbf0ef] text-xs font-medium text-[#8c1d18] hover:bg-[#f2c7c4]/50 shadow-sm"
+                            disabled={decisionStatus === "updating"}
+                            onClick={() => handleMismatchDecision("rejected")}
+                          >
+                            {decisionStatus === "updating" ? (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            ) : (
+                              <X className="mr-2 h-4 w-4" />
+                            )}
+                            {activeMismatch.fieldName ===
+                            DOCUMENT_REQUIREMENTS_FIELD
+                              ? "Documents needed"
+                              : "Reject Issue"}
+                          </Button>
+                          <Button
+                            className="rounded-lg bg-[#2b1a10] text-xs font-medium text-white hover:bg-[#3b271a] shadow-sm"
+                            disabled={decisionStatus === "updating"}
+                            onClick={() => handleMismatchDecision("accepted")}
+                          >
+                            {decisionStatus === "updating" ? (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            ) : (
+                              <Check className="mr-2 h-4 w-4" />
+                            )}
+                            {activeMismatch.fieldName ===
+                            DOCUMENT_REQUIREMENTS_FIELD
+                              ? "Not required"
+                              : "Accept Issue"}
+                          </Button>
+                        </>
+                      ) : !isActiveMismatchPending && !isCaseFinal ? (
+                        <>
+                          <Button
+                            className="rounded-lg border-[#ded8d0] bg-[#fbfaf8] text-xs font-medium text-[#3d3530] hover:bg-[#ede6d9] shadow-sm"
+                            disabled={decisionStatus === "updating"}
+                            onClick={() =>
+                              handleMismatchDecision(
+                                activeMismatch.resolutionStatus === "accepted"
+                                  ? "rejected"
+                                  : "accepted",
+                              )
+                            }
+                            variant="outline"
+                          >
+                            {decisionStatus === "updating" && (
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                            )}
+                            {activeMismatch.resolutionStatus === "accepted"
+                              ? "Change to rejected"
+                              : "Change to accepted"}
+                          </Button>
+                        </>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium uppercase tracking-wide ${getMismatchResolutionClassName(activeMismatch.resolutionStatus)}`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${activeMismatch.resolutionStatus === "accepted" ? "bg-[#2d6a4f]" : "bg-[#b91c1c]"}`}
+                          />
+                          {getMismatchResolutionLabel(
+                            activeMismatch.resolutionStatus,
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </footer>
+              )}
+          </main>
+        </div>
+      )}
+      {quick && (
+        <div
+          ref={setFooter}
+          className={
+            reviewMode === "mismatches"
+              ? "hidden"
+              : "max-h-[48vh] shrink-0 overflow-auto border-t bg-white px-4 py-3 empty:hidden"
+          }
+        />
+      )}
+    </div>
+  );
+  return quick ? (
+    content
+  ) : (
+    <AppShell defaultSidebarCollapsed>{content}</AppShell>
   );
 }

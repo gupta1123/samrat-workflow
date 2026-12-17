@@ -206,7 +206,35 @@ export function buildMatchInvoice(input: {
       freightFromLines += lineAmount;
       continue;
     }
+    const central = amount(item.cgstRate),
+      state = amount(item.sgstRate),
+      integrated = amount(item.igstRate);
+    const split =
+      (central ?? 0) > 0 ||
+      (state ?? 0) > 0 ||
+      (amount(item.cgstAmount) ?? 0) > 0 ||
+      (amount(item.sgstAmount) ?? 0) > 0;
+    const inter = (integrated ?? 0) > 0 || (amount(item.igstAmount) ?? 0) > 0;
+    const pct =
+      inter && split
+        ? null
+        : inter && integrated != null && integrated > 0
+          ? integrated
+          : central != null && state != null && split
+            ? central + state
+            : amount(item.taxRate);
     lines.push({
+      ...(pct != null ? { gstPercent: pct } : {}),
+      ...(inter || split
+        ? {
+            taxKind:
+              inter && split
+                ? ("unknown" as const)
+                : inter
+                  ? ("igst" as const)
+                  : ("split" as const),
+          }
+        : {}),
       index: lines.length,
       poLineReference: text(item.referencePoLineNumber) || null,
       vendorItemCode: code || null,
@@ -351,6 +379,7 @@ export function buildMatchInvoice(input: {
     currency: text(fields.currency).toUpperCase() || null,
     freightAmount,
     taxableTotal: amount(fields.totalTaxableAmount) ?? amount(fields.subtotal),
+    roundOffAmount: amount(fields.roundOffAmount),
     taxTotal: amount(fields.taxAmount),
     total: amount(fields.totalAmount),
     lines,
@@ -540,6 +569,18 @@ export function mapReceiptLines(
         field ? text(line[field]) || text(document[field]) : "";
       lines.push({
         kind: "GRPO",
+        kata: {
+          supplier: text(document.U_TATKTW),
+          samrat: text(document.U_SAMKTW),
+          lineCount: document.DocumentLines?.length ?? 0,
+        },
+        singleOpenDocument:
+          document.DocumentLines?.length === 1 &&
+          document.DocumentStatus === "bost_Open" &&
+          document.Cancelled === "tNO" &&
+          amount(line.Quantity) !== null,
+        unit: text(line.MeasureUnit) || text(line.UoMCode) || null,
+        description: text(line.ItemDescription) || null,
         docEntry,
         docNum,
         lineNum,
@@ -616,6 +657,7 @@ export function mapPoLines(
         lineTotal,
         openAmount,
         description: text(line.ItemDescription) || null,
+        taxCode: text(line.TaxCode) || null,
         lineRemarks: text(line.FreeText) || null,
         headerRemarks: text(document.Comments) || null,
       });

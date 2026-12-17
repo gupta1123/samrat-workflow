@@ -999,6 +999,14 @@ export async function fetchCaseDetail(
   return detail;
 }
 
+export function primeCaseDetailCache(detail: SavedCaseDetail) {
+  if (!detail?.case?.id) return;
+  caseDetailCache.set(detail.case.id, {
+    expiresAt: Date.now() + CASE_DETAIL_CACHE_TTL_MS,
+    value: detail,
+  });
+}
+
 // Reuse a very recent detail response when development Strict Mode mounts a
 // screen twice or when the user moves directly from detail to mismatch review.
 // Authoritative refreshes still call fetchCaseDetail(), and every mutation

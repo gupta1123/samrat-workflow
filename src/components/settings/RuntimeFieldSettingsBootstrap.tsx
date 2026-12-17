@@ -18,9 +18,26 @@ type SettingsResponse = {
   docTypeSettings?: Array<{ doc_type: string; enabled: boolean }>;
 };
 
+const RUNTIME_FIELD_SETTINGS_TTL_MS = 5 * 60 * 1000;
+
+let cachedRuntimeFieldSettings: {
+  payload: SettingsResponse;
+  expiresAt: number;
+} | null = null;
 let pendingRuntimeFieldSettings: Promise<SettingsResponse> | null = null;
 
+export function invalidateRuntimeFieldSettingsCache() {
+  cachedRuntimeFieldSettings = null;
+  pendingRuntimeFieldSettings = null;
+}
+
 function fetchRuntimeFieldSettings() {
+  if (
+    cachedRuntimeFieldSettings &&
+    cachedRuntimeFieldSettings.expiresAt > Date.now()
+  ) {
+    return Promise.resolve(cachedRuntimeFieldSettings.payload);
+  }
   if (pendingRuntimeFieldSettings) return pendingRuntimeFieldSettings;
 
   const request = apiFetch("/api/settings/field", {
@@ -31,7 +48,12 @@ function fetchRuntimeFieldSettings() {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
-      return (await response.json()) as SettingsResponse;
+      const payload = (await response.json()) as SettingsResponse;
+      cachedRuntimeFieldSettings = {
+        payload,
+        expiresAt: Date.now() + RUNTIME_FIELD_SETTINGS_TTL_MS,
+      };
+      return payload;
     })
     .finally(() => {
       if (pendingRuntimeFieldSettings === request) {

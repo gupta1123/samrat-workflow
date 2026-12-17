@@ -6,7 +6,7 @@ import {
 import {
   ApiError,
   dbCheck,
-  ownedCase,
+  ownedCaseMeta,
   uuid,
   withUser,
 } from "@/server/api/helpers";
@@ -32,20 +32,22 @@ export async function GET(
 ) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
-    const row = await ownedCase(db, user, id);
+    const row = await ownedCaseMeta(db, user, id);
     const sapEnv = requireActiveSapCase(
       sapCaseOrigin(row.created_at, row.processing_meta),
     );
-    const job = await readSapMatchJob(db, user, id);
-    const posting = await db
-      .from("sap_postings")
-      .select("status, sap_docnum, payload, response, updated_at")
-      .eq("case_id", uuid(id))
-      .eq("owner_user_id", user)
-      .eq("kind", "AP")
-      .eq("sap_env", sapEnv)
-      .in("status", ["prepared", "posted"])
-      .maybeSingle();
+    const [job, posting] = await Promise.all([
+      readSapMatchJob(db, user, id),
+      db
+        .from("sap_postings")
+        .select("status, sap_docnum, payload, response, updated_at")
+        .eq("case_id", uuid(id))
+        .eq("owner_user_id", user)
+        .eq("kind", "AP")
+        .eq("sap_env", sapEnv)
+        .in("status", ["prepared", "posted"])
+        .maybeSingle(),
+    ]);
     dbCheck(posting.error);
     const saved = posting.data ? postedSapDetails(posting.data).match : null;
     const match =

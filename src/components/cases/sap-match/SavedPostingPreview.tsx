@@ -30,6 +30,15 @@ export function SavedPostingCard({
   const beforeTax = details.match?.result.payload?.bookedTaxable;
   return (
     <section className="overflow-hidden rounded-xl border border-[#e0d8cc] bg-white">
+      {!posted && !!details.review?.length && (
+        <div
+          role="alert"
+          className="border-b bg-amber-50 p-3 text-sm text-amber-900"
+        >
+          Draft saved. Check the {details.review.join(" and ")} in SAP before
+          posting.
+        </div>
+      )}
       <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
         <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] font-medium text-[#6b4a33]">
           <span className="flex items-center gap-1.5">
@@ -179,6 +188,12 @@ export function SavedPostingPreview({
       label: "Posting Date",
       value: scalar(document.DocDate) ?? details.postingDate,
       source: "Saved",
+    },
+    {
+      key: "DocDueDate",
+      label: "Due Date",
+      value: scalar(document.DocDueDate),
+      source: "SAP",
     },
     {
       key: "TaxDate",
@@ -349,10 +364,14 @@ export function SavedPostingPreview({
             {[
               ["Items before tax", beforeTax],
               ["GST", numeric(document.VatSum)],
-              ["Withholding tax (TDS)", withholding],
+              ["Doc Total (before TDS)", numeric(document.U_DCTL)],
+              [
+                "Withholding tax (TDS)",
+                numeric(document.WTAmount) ?? withholding,
+              ],
               ["Round off", numeric(document.RoundingDiffAmount)],
               [
-                "Net payable / SAP DocTotal",
+                "Net payable after TDS",
                 numeric(document.DocTotal) ?? details.netPayable,
               ],
             ].map(([label, value]) => (

@@ -39,10 +39,22 @@ export function sapInvoiceDate(value: unknown): string | null {
       Number(numeric[1]),
     );
 
-  const named = text.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
+  const named = text.match(
+    /^(\d{1,2})(?:\s+|-)([A-Za-z]+)(?:\s+|-)(\d{4}|\d{2})$/,
+  );
   if (named) {
     const month = MONTHS[named[2].slice(0, 3).toLowerCase()];
-    return month ? validDate(Number(named[3]), month, Number(named[1])) : null;
+    if (!month) return null;
+    const name = named[2].toLowerCase();
+    const full = new Date(Date.UTC(2000, month - 1, 1))
+      .toLocaleString("en", { month: "long", timeZone: "UTC" })
+      .toLowerCase();
+    if (name.length !== 3 && name !== full && name !== "sept") return null;
+    return validDate(
+      Number(named[3]) + (named[3].length === 2 ? 2000 : 0),
+      month,
+      Number(named[1]),
+    );
   }
   return null;
 }

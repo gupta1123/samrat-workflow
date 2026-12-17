@@ -41,10 +41,15 @@ function calendarDate(year: string, month: string, day: string): string | null {
 // ISO YYYY-MM-DD; Indian DD/MM/YYYY, DD.MM.YYYY, DD-MM-YYYY;
 // DD Mon YYYY / DD-Month-YYYY. Printed time is irrelevant to a date-only check.
 export function parseEWayBillValidityDate(value: string): string | null {
-  const text = value.trim();
+  const text = value
+    .trim()
+    .replace(
+      /^(\d{1,2}-[a-z]+-)(\d{2})(?=\s|$)/i,
+      (_, prefix, year) => prefix + "20" + year,
+    );
   const words = text.split(" ").filter(Boolean);
   const first = words[0] ?? "";
-  const isoDate = first.split("T")[0];
+  const isoDate = first.replace(/^(\d{4}-\d{1,2}-\d{1,2})T.*$/, "$1");
   for (const separator of ["/", ".", "-"]) {
     const parts = isoDate.split(separator);
     if (parts.length !== 3) continue;
@@ -59,6 +64,7 @@ export function parseEWayBillValidityDate(value: string): string | null {
 }
 
 function monthNumber(value: string): string {
+  if (/^sep$/i.test(value)) return "9";
   for (let month = 1; month <= 12; month++) {
     const date = new Date(Date.UTC(2000, month - 1, 1));
     for (const style of ["short", "long"] as const) {
@@ -72,6 +78,28 @@ function monthNumber(value: string): string {
   return "";
 }
 
+// Dispatch, invoice and scale dates cannot establish arrival.
+function deliveryFor(bill: CaseDoc, documents: CaseDoc[], today: string) {
+  const key = (v?: string) => v?.replace(/\s/g, "");
+  const id = key(bill.fields.eWayBillNumber);
+  if (!id || !/^\d{12}$/.test(id)) return null;
+  const dates = new Set<string>();
+  for (const doc of documents) {
+    if (
+      !["Lorry Receipt", "Delivery Note", "Receipt"].includes(doc.type) ||
+      key(doc.fields.eWayBillNumber) !== id
+    )
+      continue;
+    for (const match of (doc.md || "").matchAll(
+      /^\s*(?:delivered on|goods received on|actual delivery date)\s*[:\-]?\s*(\d{1,2}[./-](?:[a-z]+|\d{1,2})[./-]\d{4})\s*$/gim,
+    )) {
+      const date = parseEWayBillValidityDate(match[1]);
+      if (!date || date > today) return null;
+      dates.add(date);
+    }
+  }
+  return dates.size === 1 ? [...dates][0] : null;
+}
 export function buildEWayBillValidityIssues(
   documents: CaseDoc[],
   now = new Date(),
@@ -81,9 +109,33 @@ export function buildEWayBillValidityIssues(
     if (doc.type !== "E-Way Bill") return [];
     const printed = doc.fields.validityDate?.trim() ?? "";
     const expiry = parseEWayBillValidityDate(printed);
-    if (expiry && expiry >= today) return [];
+    const delivered = deliveryFor(doc, documents, today);
+    const issued = parseEWayBillValidityDate(doc.fields.documentDate ?? "");
+    if (
+      expiry &&
+      delivered &&
+      issued &&
+      issued <= delivered &&
+      delivered <= expiry
+    )
+      return [];
+    if (
+      expiry &&
+      expiry >= today &&
+      !(delivered && issued && delivered < issued)
+    )
+      return [];
     const description = expiry
-      ? `E-Way Bill expired: Valid Upto ${printed} (${expiry}) is before today's date ${today} in India.`
+      ? (delivered
+          ? "Check the recorded delivery on " +
+            delivered +
+            " against the bill dates."
+          : "The bill has expired, but the delivery date is unconfirmed.") +
+        " Valid until " +
+        printed +
+        ". Checked on " +
+        today +
+        " in India."
       : `E-Way Bill expiry could not be checked: the printed Valid Upto date is ${printed ? "not a supported, unambiguous calendar date" : "missing or unreadable"}. It has not been assumed expired.`;
     return [
       {

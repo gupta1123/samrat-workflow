@@ -32,6 +32,7 @@ export type PostedSapDetails = {
   draftDocNum?: string | null;
   headerFields?: DraftHeaderPreview["fields"];
   sapSnapshot?: SapDocumentSnapshot | null;
+  review?: string[];
   submittedPayload?: Record<string, unknown> | null;
 };
 
@@ -221,6 +222,11 @@ export function postedSapDetails(
     sapSnapshot: record(response.SapDocumentSnapshot).document
       ? (response.SapDocumentSnapshot as SapDocumentSnapshot)
       : null,
+    review: Array.isArray(payload.review)
+      ? payload.review.filter(
+          (item): item is string => typeof item === "string",
+        )
+      : [],
     submittedPayload: Object.keys(record(payload.submittedPayload)).length
       ? record(payload.submittedPayload)
       : null,

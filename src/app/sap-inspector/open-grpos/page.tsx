@@ -1,9 +1,17 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { AppShell } from "@/components/dashboard/AppShell";
 import { useState } from "react";
-import { FtpInvoiceInbox } from "@/components/sap/FtpInvoiceInbox";
 import { OpenGrpoList } from "@/components/sap/OpenGrpoList";
+
+const FtpInvoiceInbox = dynamic(
+  () =>
+    import("@/components/sap/FtpInvoiceInbox").then(
+      (mod) => mod.FtpInvoiceInbox,
+    ),
+  { ssr: false },
+);
 
 import { Button } from "@/components/ui/button";
 

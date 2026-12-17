@@ -1,3 +1,5 @@
+import { kataWeights, type ReceiptWeights } from "./kata-weights";
+export { draftWeightTonnes } from "./kata-weights";
 import type {
   DraftFieldChoices,
   DraftHeaderPreview,
@@ -59,27 +61,54 @@ function optionFor(value: string, values: ReturnType<typeof options>) {
   );
   return matches.length === 1 ? matches[0].value : "";
 }
-/** The client's Kata weight fields are in MT. Never infer weight from invoice quantity. */
-export function draftWeightTonnes(value: unknown): number | null {
-  const match = text(value)
-    .replaceAll(",", "")
-    .match(
-      /^([0-9]+(?:\.[0-9]+)?)\s*(KG|KGS|KILOGRAMS?|MT|MTS|TONS?|TONNES?)$/i,
+// Only explicit invoice wording counts. Product codes, lengths and SAP receipt
+// labels do not override the client's Straight default.
+const forms = [
+  ["ST", "Straight", /\bstraight\b/i],
+  ["BT", "Bent", /\bbent\b/i],
+  ["CL", "Coil", /\bcoils?\b/i],
+  ["BW", "Binding wire", /\bbinding[\s-]*wire\b/i],
+  ["CRS", "CRS", /\bCRS\b/i],
+  ["LRPC", "LRPC", /\bLRPC\b/i],
+  ["CAB", "CAB", /\bCAB\b|\bcut\s*(?:and|&)\s*bend\b/i],
+] as const;
+
+function invoiceForms(
+  raw: string[],
+  invoice: MatchInvoice,
+  allowed: ReturnType<typeof options>,
+) {
+  const candidates: string[] = [];
+  const collect = (value: string, header: boolean) => {
+    const matches = forms.filter(
+      ([code, , pattern]) =>
+        (header && identity(value) === code) || pattern.test(value),
     );
-  if (!match) return null; // An unlabelled number has no reliable weight unit.
-  const number = Number(match[1]);
-  return number > 0
-    ? Number((number / (/^K/i.test(match[2]) ? 1000 : 1)).toFixed(6))
-    : null;
+    if (header && !matches.length)
+      candidates.push(optionFor(value, allowed) || value);
+    for (const [code, label] of matches) {
+      candidates.push(
+        optionFor(code, allowed) || optionFor(label, allowed) || label,
+      );
+    }
+  };
+  for (const value of raw) collect(value, true);
+  for (const line of invoice.lines) collect(line.description ?? "", false);
+  return unique(candidates);
 }
 
+/** The client's Kata weight fields are in MT. Never infer weight from invoice quantity. */
 export function buildDraftHeaderFields(input: {
   invoice: MatchInvoice;
   documents: Document[];
   metadata: Record<string, unknown>[];
   choices?: DraftFieldChoices;
   service: boolean;
-}) {
+  receiptWeights?: ReceiptWeights;
+}): {
+  values: Record<string, string | number | null>;
+  preview: DraftHeaderPreview;
+} {
   const fields = new Map<string, Record<string, unknown>>(
     DRAFT_FIELD_NAMES.flatMap<[string, Record<string, unknown>]>((name) => {
       const matches = input.metadata.filter(
@@ -223,7 +252,11 @@ export function buildDraftHeaderFields(input: {
       warnings.push(
         `${label} from the PDF ${raw.join(", ")} needs a valid SAP selection.`,
       );
-    const value = selected || mapped;
+    const fallback =
+      name === "MTRFORM" && !input.service && !raw.length
+        ? optionFor("ST", allowed) || optionFor("Straight", allowed)
+        : "";
+    const value = selected || mapped || fallback;
     if (metadata && (required || value))
       put(
         name,
@@ -231,9 +264,11 @@ export function buildDraftHeaderFields(input: {
         value || null,
         selected
           ? "Selected for this draft"
-          : value
-            ? "Scanned packet"
-            : "Selection required",
+          : fallback
+            ? "Default · form not specified on invoice"
+            : value
+              ? "Scanned packet"
+              : "Selection required",
       );
     return { selectedValue: value, options: allowed, required };
   };
@@ -251,7 +286,13 @@ export function buildDraftHeaderFields(input: {
   );
   const materialForm = choose(
     "MTRFORM",
-    materialCandidates,
+    input.service
+      ? materialCandidates
+      : invoiceForms(
+          materialCandidates,
+          input.invoice,
+          options(fields.get("MTRFORM")!),
+        ),
     input.choices?.materialForm,
     "Material Form",
   );
@@ -274,43 +315,27 @@ export function buildDraftHeaderFields(input: {
     };
   }
 
-  const weight = (
-    documents: Document[],
-    name: string,
-    label: string,
-    source: string,
-  ) => {
-    const raw = candidates(documents, "netWeight");
-    const parsed = raw.map(draftWeightTonnes);
-    const distinct = [
-      ...new Set(parsed.filter((value): value is number => value !== null)),
-    ];
-    const value =
-      distinct.length === 1 && parsed.every((value) => value !== null)
-        ? distinct[0]
-        : null;
-    if (raw.length && value === null)
-      warnings.push(
-        `${label} has conflicting values or an unsupported weight unit in the PDF.`,
-      );
-    put(
-      name,
-      `${label} (MT)`,
-      value,
-      value === null ? "Not recorded in PDF" : source,
-    );
-  };
-  weight(
-    primary,
-    "TATKTW",
-    "Supplier Kata Weight",
-    "Scanned invoice net weight",
+  const fieldsOf = (docs: Document[]) =>
+    docs.map((doc) => record(doc.extracted_fields));
+  const weights = kataWeights(
+    fieldsOf(primary),
+    fieldsOf(linked.filter((doc) => doc.document_type === "Weighment Slip")),
+    fieldsOf(linked.filter((doc) => doc.document_type === "Lorry Receipt")),
+    input.receiptWeights,
+    input.choices ?? {},
+    warnings,
   );
-  weight(
-    linked.filter((doc) => doc.document_type === "Weighment Slip"),
+  put(
+    "TATKTW",
+    "Supplier Kata Weight (MT)",
+    weights.supplier.value,
+    weights.supplier.source,
+  );
+  put(
     "SAMKTW",
-    "Samrat Kata Weight",
-    "Weighment slip net weight",
+    "Samrat Kata Weight (MT)",
+    weights.samrat.value,
+    weights.samrat.source,
   );
   const units = unique(input.invoice.lines.map((line) => text(line.unit)));
   const quantities = input.invoice.lines.map((line) => line.quantity);
@@ -343,6 +368,8 @@ export function buildDraftHeaderFields(input: {
       fields: preview,
       transporter,
       materialForm,
+      weightRevision: weights.revision,
+      weightReview: weights.review,
       warnings,
     } satisfies DraftHeaderPreview,
   };

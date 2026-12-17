@@ -56,7 +56,7 @@ export function EWayBillValidityCard({
       </dl>
       <p className="mt-4 text-xs text-[#5b4b3d]">
         {expired
-          ? "This e-way bill has expired. Review the warning, then accept or reject it below."
+          ? "This e-way bill has expired. Check when the goods arrived before you accept or reject this warning. A later upload alone does not prove late delivery."
           : expiry
             ? "This e-way bill is valid for today's date."
             : "The expiry date is missing or could not be read. Check the source document before deciding."}

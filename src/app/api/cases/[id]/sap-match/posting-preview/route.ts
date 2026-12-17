@@ -3,7 +3,7 @@ import { requireActiveSapCase } from "@/server/sap/case-environment";
 import {
   ApiError,
   dbCheck,
-  ownedCase,
+  ownedCaseMeta,
   uuid,
   withUser,
 } from "@/server/api/helpers";
@@ -22,7 +22,7 @@ export async function GET(
 ) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
-    const row = await ownedCase(db, user, id);
+    const row = await ownedCaseMeta(db, user, id);
     const sapEnv = requireActiveSapCase(
       sapCaseOrigin(row.created_at, row.processing_meta),
     );

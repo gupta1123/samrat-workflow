@@ -122,6 +122,8 @@ export function combineExactReceiptMatches(
 }
 
 export type SapReadDocument = Omit<SapGrpo, "DocumentLines"> & {
+  CancelStatus?: string;
+  multipleReferences?: boolean;
   NumAtCard?: string | null;
   DocTotal?: number;
   DocumentLines?: Array<
@@ -170,6 +172,7 @@ export async function withSapServiceLayer<T>(
     findInvoiceByReference: (
       cardCode: string,
       vendorReference: string,
+      onCancelled?: (numbers: number[]) => void,
     ) => Promise<SapReadDocument | null>;
     listRecentInvoicesForVendor: (
       cardCode: string,
@@ -188,6 +191,10 @@ export async function withSapServiceLayer<T>(
     listInspectorItemsPage: (
       query: ItemsQuery,
     ) => Promise<Record<string, unknown>[]>;
+    readAttachmentFile: (entry: number, name: string) => Promise<Response>;
+    uploadDraftAttachments: (
+      body: import("undici").FormData,
+    ) => Promise<Record<string, unknown>>;
     getAttachmentMetadata: (entry: number) => Promise<Record<string, unknown>>;
     listAttachmentMetadataByEntries: (
       entries: number[],
@@ -289,7 +296,9 @@ export async function withSapServiceLayer<T>(
         redirect: "error",
         headers: {
           Accept: "application/json",
-          "Content-Type": "application/json",
+          ...(path === "/Attachments2" && init.method === "POST"
+            ? {}
+            : { "Content-Type": "application/json" }),
           ...(cookie ? { Cookie: cookie } : {}),
           ...init.headers,
         },
@@ -505,17 +514,32 @@ export async function withSapServiceLayer<T>(
           ? (body.value as SapReadDocument[])
           : [];
       },
-      async findInvoiceByReference(cardCode, vendorReference) {
+      async findInvoiceByReference(cardCode, vendorReference, onCancelled) {
         const filter = encodeURIComponent(
           `CardCode eq '${cardCode.replace(/'/g, "''")}' and NumAtCard eq '${vendorReference.replace(/'/g, "''")}'`,
         );
-        const { body } = await request(
-          `/PurchaseInvoices?$select=DocEntry,DocNum,CardCode,NumAtCard,Cancelled&$filter=${filter}&$top=10`,
+        const rows = await pageAll<SapReadDocument>(
+          "/PurchaseInvoices?$select=DocEntry,DocNum,CardCode,NumAtCard,Cancelled,CancelStatus&$filter=" +
+            filter,
+          100,
         );
-        const rows = Array.isArray(body.value)
-          ? (body.value as SapReadDocument[])
-          : [];
-        return rows.find((row) => row.Cancelled === "tNO") ?? null;
+        const active = rows.filter(
+          (r) =>
+            r.Cancelled !== "tYES" &&
+            r.CancelStatus !== "csCancellation" &&
+            r.CancelStatus !== "csYes",
+        );
+        if (active.length)
+          return active.length === 1
+            ? active[0]
+            : { ...active[0], multipleReferences: true };
+        if (rows.length)
+          onCancelled?.(
+            rows
+              .flatMap((r) => (typeof r.DocNum === "number" ? [r.DocNum] : []))
+              .sort((a, b) => a - b),
+          );
+        return null;
       },
       async listRecentInvoicesForVendor(cardCode) {
         const filter = encodeURIComponent(
@@ -754,6 +778,31 @@ export async function withSapServiceLayer<T>(
           itemsReadPath(query),
           query.limit + 1,
         );
+      },
+      async readAttachmentFile(entry, name) {
+        if (!Number.isSafeInteger(entry) || entry <= 0)
+          throw new Error("Invalid SAP attachment entry.");
+        const query = new URLSearchParams({
+          filename: "'" + name.replaceAll("'", "''") + "'",
+        });
+        return sapFetch(
+          config.baseUrl + `/Attachments2(${entry})/$value?${query}`,
+          {
+            headers: { Cookie: cookie },
+            signal: AbortSignal.timeout(35000),
+            redirect: "error",
+            cache: "no-store",
+          },
+        );
+      },
+      async uploadDraftAttachments(body) {
+        return (
+          await request(
+            "/Attachments2",
+            { method: "POST", body: body as unknown as BodyInit },
+            45000,
+          )
+        ).body;
       },
       async getAttachmentMetadata(entry) {
         if (!Number.isSafeInteger(entry) || entry <= 0)

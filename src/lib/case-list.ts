@@ -106,6 +106,9 @@ export function createCaseListLoader(
       return revision;
     },
     peek: (params: CaseListQuery) => cache.get(getCaseListCacheKey(params)),
+    prime: (params: CaseListQuery, value: CachedCaseList) => {
+      cache.set(getCaseListCacheKey(params), value);
+    },
     read,
     async refillAfterRemoval(params: CaseListQuery) {
       // Deletion shifts every offset/page and every filtered count.

@@ -1,3 +1,4 @@
+import { isUnresolvedPricePrompt } from "@/lib/sap-match/engine";
 import {
   readSapEnvironment,
   sapCaseEnvironment,
@@ -61,64 +62,160 @@ export async function grpoUploadStates(
     .filter((id): id is string => !!id);
   const states: Record<string, GrpoUploadState> = {};
   if (!entries.length) return states;
-  const events = await db
-    .from("case_review_events")
-    .select("case_id,details")
-    .eq("owner_user_id", user)
-    .eq("action", "sap_grpo_pdf_imported")
-    .contains("details", { company, environment })
-    .in("details->>docEntry", entries)
-    .order("created_at", { ascending: false });
-  dbCheck(events.error);
-  if (!events.data?.length) return states;
-  const cases = await db
-    .from("packet_cases")
-    .select(
-      "id,status,deleted_at,created_at,sapOriginCreatedAt:processing_meta->sapOriginCreatedAt",
-    )
-    .eq("owner_user_id", user)
-    .in("id", [...new Set(events.data.map((e) => e.case_id))]);
-  dbCheck(cases.error);
-  if (!cases.data?.length) return states;
-  // These queries are scoped to the same already owner-checked cases.
-  const ids = cases.data.map((c) => c.id);
-  const [files, postings, jobs] = await Promise.all([
-    db
-      .from("packet_case_files")
-      .select("case_id,content_sha256")
-      .in("case_id", ids),
-    db
-      .from("sap_postings")
+
+  type EventRow = {
+    case_id: string;
+    details: Record<string, unknown> | null;
+  };
+  type CaseRow = {
+    id: string;
+    status: string;
+    deleted_at: string | null;
+    created_at: string;
+    sapOriginCreatedAt?: unknown;
+  };
+  type FileRow = { case_id: string; content_sha256: string | null };
+  type PostingRow = {
+    case_id: string;
+    status: string;
+    sap_docnum: string | null;
+    draftSubmissionPending?: unknown;
+    documentType?: unknown;
+    docEntry?: unknown;
+    draftDocEntry?: unknown;
+    docNum?: unknown;
+  };
+  type JobRow = {
+    case_id: string;
+    updated_at: string;
+    status: string;
+    env?: string | null;
+    available?: string | null;
+    matchStatus?: string | null;
+    method?: string | null;
+    firstIssue?: string | null;
+    card?: string | null;
+    total?: string | null;
+    currency?: string | null;
+  };
+
+  let eventRows: EventRow[] = [];
+  let caseRows: CaseRow[] = [];
+  let fileRows: FileRow[] = [];
+  let postingRows: PostingRow[] | null = null;
+  let postingsError: { message: string; code?: string } | null = null;
+  let jobRows: JobRow[] | null = null;
+
+  // Fast path: 1 round-trip via grpo_upload_state_bundle RPC when migrated.
+  // Any RPC error (e.g. unapplied migration or test mock) falls back cleanly
+  // to the 3-hop path, which still enforces strict dbCheck on real DB errors.
+  let usedBundle = false;
+  if (typeof db.rpc === "function") {
+    const bundle = await db.rpc("grpo_upload_state_bundle", {
+      p_user: user,
+      p_company: company,
+      p_environment: environment,
+      p_entries: entries,
+      p_include_summary: includeSummary,
+    });
+    if (
+      !bundle.error &&
+      bundle.data &&
+      typeof bundle.data === "object" &&
+      Array.isArray((bundle.data as { events?: unknown }).events)
+    ) {
+      const data = bundle.data as {
+        events: EventRow[];
+        cases: CaseRow[];
+        files: FileRow[];
+        postings: PostingRow[];
+        jobs: JobRow[];
+      };
+      eventRows = data.events;
+      caseRows = data.cases ?? [];
+      fileRows = data.files ?? [];
+      postingRows = data.postings ?? [];
+      jobRows = includeSummary ? (data.jobs ?? []) : null;
+      usedBundle = true;
+    }
+  }
+
+  if (!usedBundle) {
+    const events = await db
+      .from("case_review_events")
+      .select("case_id,details")
+      .eq("owner_user_id", user)
+      .eq("action", "sap_grpo_pdf_imported")
+      .contains("details", { company, environment })
+      .in("details->>docEntry", entries)
+      .order("created_at", { ascending: false });
+    dbCheck(events.error);
+    if (!events.data?.length) return states;
+    eventRows = events.data as EventRow[];
+    const cases = await db
+      .from("packet_cases")
       .select(
-        "case_id,status,sap_docnum,draftSubmissionPending:payload->>draftSubmissionPending,documentType:payload->>documentType,docEntry:response->>DocEntry,draftDocEntry:response->>DraftDocEntry,docNum:response->>DocNum",
+        "id,status,deleted_at,created_at,sapOriginCreatedAt:processing_meta->sapOriginCreatedAt",
       )
       .eq("owner_user_id", user)
-      .eq("kind", "AP")
-      .eq("sap_env", environment)
-      .in("case_id", ids),
-    // Read just the saved match summary for the list, never the SAP evidence.
-    includeSummary
-      ? db
-          .from("sap_match_jobs")
-          .select(
-            "case_id,status,env:result->>sapEnv,available:result->>available,matchStatus:result->result->>status,card:result->result->payload->>cardCode,total:result->invoice->>total,currency:result->invoice->>currency",
-          )
-          .eq("owner_user_id", user)
-          .in("case_id", ids)
-      : null,
-  ]);
-  dbCheck(files.error);
-  for (const event of events.data) {
-    const c = cases.data?.find((c) => c.id === event.case_id);
+      .in("id", [...new Set(eventRows.map((e) => e.case_id))]);
+    dbCheck(cases.error);
+    if (!cases.data?.length) return states;
+    caseRows = cases.data as CaseRow[];
+    // These queries are scoped to the same already owner-checked cases.
+    const ids = caseRows.map((c) => c.id);
+    const [files, postings, jobs] = await Promise.all([
+      db
+        .from("packet_case_files")
+        .select("case_id,content_sha256")
+        .in("case_id", ids),
+      db
+        .from("sap_postings")
+        .select(
+          "case_id,status,sap_docnum,draftSubmissionPending:payload->>draftSubmissionPending,documentType:payload->>documentType,docEntry:response->>DocEntry,draftDocEntry:response->>DraftDocEntry,docNum:response->>DocNum",
+        )
+        .eq("owner_user_id", user)
+        .eq("kind", "AP")
+        .eq("sap_env", environment)
+        .in("case_id", ids),
+      // Read just the saved match summary for the list, never the SAP evidence.
+      includeSummary
+        ? db
+            .from("sap_match_jobs")
+            .select(
+              "case_id,updated_at,status,env:result->>sapEnv,available:result->>available,matchStatus:result->result->>status,method:result->result->>method,firstIssue:result->result->open->0->>id,card:result->result->payload->>cardCode,total:result->invoice->>total,currency:result->invoice->>currency",
+            )
+            .eq("owner_user_id", user)
+            .in("case_id", ids)
+        : null,
+    ]);
+    dbCheck(files.error);
+    fileRows = (files.data ?? []) as FileRow[];
+    postingsError = postings.error;
+    postingRows = (postings.data ?? []) as PostingRow[];
+    jobRows = (jobs?.data ?? null) as JobRow[] | null;
+  }
+
+  if (!eventRows.length || !caseRows.length) return states;
+  const caseById = new Map(caseRows.map((c) => [c.id, c]));
+  const hashesByCase = new Map<string, Set<string>>();
+  for (const f of fileRows) {
+    if (!f.content_sha256) continue;
+    let set = hashesByCase.get(f.case_id);
+    if (!set) {
+      set = new Set();
+      hashesByCase.set(f.case_id, set);
+    }
+    set.add(f.content_sha256);
+  }
+  for (const event of eventRows) {
+    const c = caseById.get(event.case_id);
     const entry = String(event.details?.docEntry);
     const hashes = event.details?.sha256s;
-    const stored = new Set(
-      files.data
-        ?.filter((f) => f.case_id === event.case_id)
-        .map((f) => f.content_sha256),
-    );
+    const stored = hashesByCase.get(event.case_id);
     if (
       !c ||
+      !stored ||
       sapCaseEnvironment(sapCaseOrigin(c.created_at, c)) !== environment ||
       !Array.isArray(hashes) ||
       !hashes.length ||
@@ -137,7 +234,7 @@ export async function grpoUploadStates(
   const linked = Object.values(states);
   if (!linked.length) return states;
   // Missing posting data must never become a false "Not drafted" badge.
-  if (postings.error) {
+  if (postingsError) {
     console.error("Could not read SAP draft status for imported receipts");
     return states;
   }
@@ -149,9 +246,46 @@ export async function grpoUploadStates(
     return Number.isSafeInteger(n) && n > 0 ? String(n) : undefined;
   };
   const byCase = new Map(
-    postings.data?.map((posting) => [posting.case_id, posting]),
+    postingRows?.map((posting) => [posting.case_id, posting]),
   );
-  const summaries = new Map(jobs?.data?.map((job) => [job.case_id, job]));
+  const summaries = new Map(jobRows?.map((job) => [job.case_id, job]));
+  // Only fetch open checks for old material reviews that could be price-only.
+  // Keep large receipt and item candidate lists out of the normal list query.
+  const oldReviews = linked
+    .filter((state) => {
+      const job = summaries.get(state.caseId);
+      return (
+        state.status === "accepted" &&
+        !state.deleted &&
+        job?.method === "3-way" &&
+        job.matchStatus === "review" &&
+        job.firstIssue?.startsWith("rate-") &&
+        job.status === "succeeded" &&
+        (job.env ?? "test") === environment &&
+        job.available === "true"
+      );
+    })
+    .map((state) => state.caseId);
+  if (oldReviews.length) {
+    const reviews = await db
+      .from("sap_match_jobs")
+      .select("case_id,updated_at,issues:result->result->open")
+      .eq("owner_user_id", user)
+      .eq("status", "succeeded")
+      .in("case_id", oldReviews);
+    for (const row of reviews.data ?? []) {
+      const job = summaries.get(row.case_id);
+      if (
+        job &&
+        job.updated_at === row.updated_at &&
+        Array.isArray(row.issues) &&
+        row.issues.length &&
+        row.issues.every(isUnresolvedPricePrompt)
+      ) {
+        job.matchStatus = "ready";
+      }
+    }
+  }
   for (const state of linked) {
     const job = summaries.get(state.caseId);
     if (job && ["queued", "running"].includes(job.status)) {
@@ -165,7 +299,7 @@ export async function grpoUploadStates(
           valid && job.total && Number.isFinite(Number(job.total))
             ? Number(job.total)
             : null,
-        currency: valid ? job.currency : null,
+        currency: valid ? (job.currency ?? null) : null,
       };
     }
     const posting = byCase.get(state.caseId);

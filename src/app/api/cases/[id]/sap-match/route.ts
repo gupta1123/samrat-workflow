@@ -25,6 +25,8 @@ import {
 import {
   enqueueSapMatch,
   readSapMatchJob,
+  staleMatch,
+  refreshOldMatch,
   recomputeFromSnapshot,
 } from "@/server/sap/match-job";
 import { buildMatchInvoice, vendorKeys } from "@/server/sap/match-mapping";
@@ -132,6 +134,15 @@ export async function GET(request: Request, context: Context) {
       const preview = params.get("preview") === "1";
       const force = !preview && params.get("refresh") === "1";
       let job = await readSapMatchJob(db, user, id);
+      if (
+        !preview &&
+        !force &&
+        job &&
+        staleMatch(job) &&
+        isSapMatchForEnvironment(job.result, sapEnv)
+      ) {
+        job = await refreshOldMatch(db, user, id, job);
+      }
       if (
         !job ||
         force ||

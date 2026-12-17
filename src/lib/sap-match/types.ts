@@ -36,6 +36,8 @@ export const DEFAULT_MATCH_RULES: MatchRules = {
 // ---- Invoice (from the extracted packet) ----
 
 export type MatchInvoiceLine = {
+  gstPercent?: number | null;
+  taxKind?: "igst" | "split" | "unknown";
   source?: {
     documentId: string | null;
     fileName: string | null;
@@ -92,6 +94,7 @@ export type MatchInvoice = {
   currency: string | null;
   freightAmount: number;
   taxableTotal: number | null;
+  roundOffAmount?: number | null;
   taxTotal: number | null;
   total: number | null;
   lines: MatchInvoiceLine[];
@@ -100,7 +103,12 @@ export type MatchInvoice = {
 // ---- SAP data ----
 
 export type SapReceiptLine = {
+  /** Original SAP document, before closed or billed lines are filtered out. */
+  singleOpenDocument?: boolean;
+  unit?: string | null;
+  description?: string | null;
   kind: "GRPO";
+  kata?: { supplier: string; samrat: string; lineCount: number };
   docEntry: number;
   docNum: number;
   lineNum: number;
@@ -151,6 +159,7 @@ export type SapPoLine = {
   openAmount: number | null;
   description?: string | null;
   /** Original SAP PO line/header text, not a generated product match. */
+  taxCode?: string | null;
   lineRemarks?: string | null;
   headerRemarks?: string | null;
 };
@@ -190,6 +199,10 @@ export type ReceiptSearch = {
  * These are accounting lines, never inferred links to the scanned products.
  */
 export type RecordedInvoiceEvidence = {
+  invoiceDate?: string | null;
+  settled?: true;
+  netPayable?: number;
+  withholding?: number;
   docEntry: number;
   docNum: string | number;
   cardCode: string;
@@ -218,6 +231,7 @@ export type RecordedInvoiceEvidence = {
 };
 
 export type ExistingSapInvoice = {
+  comparison?: "confirmed" | "possible";
   docNum: string | number;
   kind?: "invoice" | "draft";
   /** Absent if SAP confirmed the duplicate but its details could not be read. */
@@ -261,6 +275,7 @@ export type MatchContext = {
   receipts: SapReceiptLine[];
   poLines: SapPoLine[];
   /** A non-cancelled SAP A/P invoice already carries this vendor invoice number. */
+  cancelledInvoices?: number[];
   existingInvoice: ExistingSapInvoice | null;
   /** YYYY-MM-DD used as "today" (injected so tests are deterministic). */
   today: string;
@@ -332,6 +347,7 @@ export type MatchCheck = {
 };
 
 export type CandidateView = {
+  descriptionMatch?: boolean;
   key: string;
   kind: "GRPO" | "PO";
   docNum: number;
@@ -388,7 +404,8 @@ export type LineResult = {
   allocatedQty: number;
   manual: boolean;
   itemIdentification?: {
-    method: "saved-mapping" | "exact-code" | "confirmed-po-line";
+    method:
+      "saved-mapping" | "exact-code" | "single-receipt" | "confirmed-po-line";
     scope?: "supplier" | "shared";
   };
   /** Ordered quantity/rate/value of the PO the allocation points at. */

@@ -1,3 +1,4 @@
+import { singleReceiptItem } from "@/lib/sap-match/single-receipt";
 import {
   readSapEnvironment,
   sapCompanyKey,
@@ -22,7 +23,10 @@ import {
 import type { createSupabaseAdminClient } from "@/server/supabase/admin";
 import { sapPostingDate } from "./dates";
 import { resolveReceiptSupplier } from "./receipt-supplier";
-import { recordedInvoiceEvidence } from "./recorded-invoice";
+import {
+  recordedInvoiceEvidence,
+  sameInvoiceDetails,
+} from "./recorded-invoice";
 import { loadCatalogSuggestions } from "./catalog-suggestions";
 import {
   branchForShipTo,
@@ -566,16 +570,21 @@ export async function computeCaseMatch(params: {
     ReturnType<Client["listOpenPurchaseOrdersForVendor"]>
   > = [];
   let itemMap: Record<string, string> = {};
+  let cancelledInvoices: number[] = [];
   let existingInvoice: MatchContext["existingInvoice"] = null;
   if (vendor) {
     const posted = await client.findInvoiceByReference(
       vendor.cardCode,
       invoice.invoiceNumber,
+      (numbers) => {
+        cancelledInvoices = numbers;
+      },
     );
     if (posted) {
       existingInvoice = {
         docNum: posted.DocNum ?? posted.DocEntry ?? "?",
         kind: "invoice",
+        comparison: "possible",
       };
       if (typeof posted.DocEntry === "number") {
         try {
@@ -590,6 +599,11 @@ export async function computeCaseMatch(params: {
           );
           if (evidence) {
             existingInvoice.evidence = evidence;
+            if (
+              !posted.multipleReferences &&
+              sameInvoiceDetails(invoice, evidence)
+            )
+              existingInvoice.comparison = "confirmed";
             // Best effort: show the PO or receipt number, not SAP's internal entry.
             await Promise.all(
               evidence.lines.flatMap((line) => {
@@ -828,28 +842,7 @@ export async function computeCaseMatch(params: {
     why: `Recorded on GRPO ${[...new Set(receipts.filter((receipt) => referenceEntries.has(receipt.docEntry) && receipt.itemCode === itemCode).map((receipt) => receipt.docNum))].join(", ")} with this invoice's exact invoice or e-way bill reference; product confirmation required`,
   }));
 
-  // Keep catalog candidates separate from context.items: adding them there
-  // could turn a suggestion into an automatic direct-code recognition.
-  const unlinkedLines = invoice.lines.filter((line) => {
-    const key = itemMappingKey(line);
-    const mapped = key && itemMap[key] && !itemMappingConflicts[key];
-    const direct =
-      line.vendorItemCode &&
-      Object.keys(items).some(
-        (code) => normalizeRef(code) === normalizeRef(line.vendorItemCode),
-      );
-    return !mapped && !direct;
-  });
-  const catalog =
-    vendor && unlinkedLines.length
-      ? await loadCatalogSuggestions(
-          { ...invoice, lines: unlinkedLines },
-          (query) => client.searchItems(query),
-        )
-      : {};
-
   const context: MatchContext = {
-    ...catalog,
     vendor,
     supplierIdentification,
     receiptSearch,
@@ -865,10 +858,37 @@ export async function computeCaseMatch(params: {
     items,
     receipts,
     poLines,
+    cancelledInvoices,
     existingInvoice,
     today: sapPostingDate(),
     closedBefore: null,
   };
+  // Keep catalog candidates separate from context.items: adding them there
+  // could turn a suggestion into an automatic direct-code recognition.
+  const unlinkedLines = invoice.lines.filter((line) => {
+    const key = itemMappingKey(line);
+    const mapped = key && itemMap[key] && !itemMappingConflicts[key];
+    const direct =
+      line.vendorItemCode &&
+      Object.keys(items).some(
+        (code) => normalizeRef(code) === normalizeRef(line.vendorItemCode),
+      );
+    return (
+      !mapped &&
+      !direct &&
+      (Boolean(key && itemMappingConflicts[key]) ||
+        !singleReceiptItem(invoice, context, state))
+    );
+  });
+  const catalog =
+    vendor && unlinkedLines.length
+      ? await loadCatalogSuggestions(
+          { ...invoice, lines: unlinkedLines },
+          (query) => client.searchItems(query),
+        )
+      : {};
+
+  Object.assign(context, catalog);
   const evaluateStarted = Date.now();
   const result = evaluateMatch({ invoice, context, rules, state });
   mark("evaluate", evaluateStarted);

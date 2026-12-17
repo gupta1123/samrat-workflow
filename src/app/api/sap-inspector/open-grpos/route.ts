@@ -28,6 +28,7 @@ import {
   type CachedOpenGrpoSnapshot,
 } from "@/server/sap/open-grpo-snapshot";
 import { readSapCache, sapReadCacheEnabled } from "@/server/sap/read-cache";
+import { timeSpan } from "@/server/server-timing";
 import type { SapInspectorRecord } from "@/lib/sap-inspector";
 import type { GrpoAutomaticStatus, GrpoUploadState } from "@/lib/grpo-import";
 export const runtime = "nodejs";
@@ -77,14 +78,12 @@ export async function GET(request: Request) {
       // Sidebar prefetch must never initiate an SAP session.
       if (warmOnly && !cached) return new Response(null, { status: 204 });
       const snapshot =
-        cached?.payload ?? (await refreshOpenGrpoSnapshot(db, environment));
-      const states = await grpoUploadStates(
-        db,
-        user,
-        company,
-        snapshot.records,
-        environment,
-        true,
+        cached?.payload ??
+        (await timeSpan("sap_live", () =>
+          refreshOpenGrpoSnapshot(db, environment),
+        ));
+      const states = await timeSpan("db_uploads", () =>
+        grpoUploadStates(db, user, company, snapshot.records, environment, true),
       );
       return {
         ...overlayLiveUploadsOnGrpoSnapshot(snapshot, states),

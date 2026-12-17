@@ -135,7 +135,10 @@ export function reviewModel(
     title = TERMINAL_TITLE[terminal.effect] ?? "Closed";
   } else if (result.existingInvoice?.kind === "invoice") {
     tone = "bad";
-    title = "Already recorded in SAP";
+    title =
+      result.existingInvoice.comparison === "possible"
+        ? "Possible duplicate in SAP"
+        : "Already recorded in SAP";
   } else if (onlyNonStockConfirmations) {
     tone = "todo";
     title = "PO found · Confirm invoice lines";

@@ -1,3 +1,8 @@
+import { serviceDifferences, suggestedPo } from "./service-evidence";
+import { tataReceipt } from "./draft-policy";
+import { invoicePart, normalizeRef } from "./references";
+export { invoicePart, normalizeRef } from "./references";
+import { singleReceiptItem } from "./single-receipt";
 import { sapMatchPresentation } from "./terminology";
 import { nonStockPoReferenceMatches } from "./non-stock-po-review";
 import {
@@ -25,24 +30,6 @@ const EPS = 0.0005;
 /** SAP and vendors round differently; up to this per document is treated as rounding. */
 export const DOCUMENT_ROUNDING = 10;
 const MIN_FIRST_SCORE = 35;
-
-export function normalizeRef(value: unknown): string {
-  return String(value ?? "")
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "");
-}
-
-/**
- * Stores add a part suffix when one invoice arrives on several trucks:
- * "2413387831-2" on a receipt is part 2 of invoice 2413387831.
- */
-export function invoicePart(sapRef: unknown, invoiceNumber: unknown) {
-  const match = String(sapRef ?? "")
-    .trim()
-    .match(/^(.*?)\s*[-/]\s*(\d{1,2})$/);
-  const base = normalizeRef(invoiceNumber);
-  return match && base && normalizeRef(match[1]) === base ? match[2] : null;
-}
 
 /** Key under which a vendor's item is remembered in the item-mapping table. */
 export function itemMappingKey(line: {
@@ -466,24 +453,49 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
   );
 
   // ---- Invoice-level checks ----
+  const uncertain = context.existingInvoice?.comparison === "possible";
   if (context.existingInvoice) {
     checks.push({
       id: "dup",
       lineIndex: null,
       sev: "block",
-      ask: "Close this invoice?",
-      title:
-        context.existingInvoice.kind === "draft"
+      ask: uncertain ? "Check this reference in SAP" : "Close this invoice?",
+      title: uncertain
+        ? "Possible duplicate in SAP · " +
+          context.existingInvoice.docNum +
+          ". Check the invoice date and total."
+        : context.existingInvoice.kind === "draft"
           ? `Already in SAP as an A/P invoice draft (${context.existingInvoice.docNum})`
           : `Already in SAP as A/P invoice ${context.existingInvoice.docNum}`,
-      help: "Posting it again would pay the vendor twice.",
+      help: uncertain
+        ? "The supplier and invoice number match, but the booking could not be confirmed. Check both documents before continuing."
+        : "Posting it again would pay the vendor twice.",
+      options: uncertain
+        ? []
+        : [
+            {
+              choice: "close",
+              title: "Close, already in SAP",
+              lines: ["Nothing is sent to SAP", "Documents stay on file"],
+              effect: "close",
+              recommended: true,
+            },
+          ],
+    });
+  } else if (context.cancelledInvoices?.length) {
+    checks.push({
+      id: "cancelled-" + context.cancelledInvoices.join("-"),
+      lineIndex: null,
+      sev: "confirm",
+      title: "Cancelled in SAP · " + context.cancelledInvoices.join(", "),
+      help: "No active invoice was found for this reference. Check why it was cancelled before preparing a replacement.",
       options: [
         {
-          choice: "close",
-          title: "Close, already in SAP",
-          lines: ["Nothing is sent to SAP", "Documents stay on file"],
-          effect: "close",
-          recommended: true,
+          choice: "reviewed",
+          title: "I checked the cancellation",
+          effect: "resolve",
+          lines: ["Continue with the remaining checks."],
+          needsReason: true,
         },
       ],
     });
@@ -552,7 +564,9 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
       method: "unknown",
       summary: closed
         ? "Closed as duplicate"
-        : `Already recorded in SAP as A/P Invoice ${context.existingInvoice.docNum}`,
+        : uncertain
+          ? "Possible duplicate in SAP"
+          : `Already recorded in SAP as A/P Invoice ${context.existingInvoice.docNum}`,
       postingDate: null,
     };
   }
@@ -605,51 +619,6 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
     });
   }
 
-  // Posting date and closed period.
-  const usesToday =
-    rules.postingDate === "today" ||
-    Object.entries(state.decisions).some(
-      ([id, decision]) => id === "period" && decision.choice === "use-today",
-    );
-  const docDate = usesToday
-    ? context.today
-    : (invoice.invoiceDate ?? context.today);
-  if (context.closedBefore && docDate < context.closedBefore) {
-    checks.push({
-      id: "period",
-      lineIndex: null,
-      sev: "block",
-      ask: "Book it in the current month instead?",
-      title: `${docDate.slice(0, 7)} is already closed in SAP`,
-      help: `The booking date would be ${docDate}. Book it today instead; the GST date stays ${invoice.invoiceDate ?? "as printed"}.`,
-      options: [
-        {
-          choice: "use-today",
-          title: `Book on ${context.today}`,
-          lines: ["GST date unchanged", "Only the booking date moves"],
-          effect: "use-today",
-          recommended: true,
-        },
-      ],
-    });
-  } else if (context.closedBefore) {
-    checks.push({
-      id: "period",
-      lineIndex: null,
-      sev: "pass",
-      title: "Booking month is open",
-    });
-  } else {
-    checks.push({
-      id: "period",
-      lineIndex: null,
-      sev: "unchecked",
-      title:
-        "Posting Period not checked (SAP period information is unavailable)",
-      help: "SAP validates the posting date when the draft is created or posted.",
-    });
-  }
-
   // ---- Lines ----
   const totalQty = sum(invoice.lines.map((line) => line.quantity ?? 0));
   let bookedQtyTotal = 0;
@@ -664,12 +633,14 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
         ? context.itemMap[mappingKey]
         : undefined;
     const directCode = ln.vendorItemCode ? normalizeRef(ln.vendorItemCode) : "";
-    const itemCode =
-      mapped ??
-      Object.keys(context.items).find(
-        (code) => normalizeRef(code) === directCode,
-      ) ??
-      null;
+    const direct = Object.keys(context.items).find(
+      (code) => normalizeRef(code) === directCode,
+    );
+    const single =
+      !mapped && !direct && !conflictingMapping
+        ? singleReceiptItem(invoice, context, state)
+        : null;
+    const itemCode = mapped ?? direct ?? single?.itemCode ?? null;
     const info = itemCode ? context.items[itemCode] : null;
     const result: LineResult = {
       index: ln.index,
@@ -687,7 +658,9 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
             itemIdentification: {
               method: mapped
                 ? ("saved-mapping" as const)
-                : ("exact-code" as const),
+                : single
+                  ? ("single-receipt" as const)
+                  : ("exact-code" as const),
               ...(mapped &&
               mappingKey &&
               context.itemMappingScopes?.[mappingKey]
@@ -760,6 +733,13 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
         });
         continue;
       }
+      const suggested = suggestedPo(
+        ln,
+        alternatives.filter((c) => !c.view.rejected).map((c) => c.po),
+      );
+      if (suggested)
+        for (const c of alternatives)
+          if (c.po === suggested) c.view.descriptionMatch = true;
       if (alternatives.length)
         result.nonStockPoCandidates = alternatives.map(({ view }) => view);
       checks.push({
@@ -844,6 +824,7 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
       });
     } else {
       bookedQtyTotal += evaluateMaterialLine({
+        single,
         ln,
         itemCode,
         result,
@@ -899,6 +880,62 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
         ],
       });
     }
+  }
+
+  // Posting date and closed period.
+  const tata = tataReceipt({
+    lines: planned,
+    cardCode: context.vendor?.cardCode ?? "",
+  });
+  const usesToday =
+    !tata &&
+    (rules.postingDate === "today" ||
+      Object.entries(state.decisions).some(
+        ([id, decision]) => id === "period" && decision.choice === "use-today",
+      ));
+  const docDate = usesToday
+    ? context.today
+    : (invoice.invoiceDate ?? context.today);
+  if (context.closedBefore && docDate < context.closedBefore) {
+    checks.push({
+      id: "period",
+      lineIndex: null,
+      sev: "block",
+      ask: tata
+        ? "Check the Tata invoice period"
+        : "Book it in the current month instead?",
+      title: `${docDate.slice(0, 7)} is already closed in SAP`,
+      help: tata
+        ? "Ask accounts to review the closed period before using the Tata invoice date."
+        : `The booking date would be ${docDate}. Book it today instead; the GST date stays ${invoice.invoiceDate ?? "as printed"}.`,
+      options: tata
+        ? []
+        : [
+            {
+              choice: "use-today",
+              title: `Book on ${context.today}`,
+              lines: ["GST date unchanged", "Only the booking date moves"],
+              effect: "use-today",
+              recommended: true,
+            },
+          ],
+    });
+  } else if (context.closedBefore) {
+    checks.push({
+      id: "period",
+      lineIndex: null,
+      sev: "pass",
+      title: "Booking month is open",
+    });
+  } else {
+    checks.push({
+      id: "period",
+      lineIndex: null,
+      sev: "unchecked",
+      title:
+        "Posting Period not checked (SAP period information is unavailable)",
+      help: "SAP validates the posting date when the draft is created or posted.",
+    });
   }
 
   // ---- Freight and totals ----
@@ -1099,6 +1136,52 @@ function evaluateMatchRaw(input: EvaluateInput): MatchResult {
   };
 }
 
+export function isUnresolvedPricePrompt(value: unknown) {
+  if (!value || typeof value !== "object") return false;
+  const check = value as Partial<MatchCheck>;
+  return (
+    Number.isInteger(check.lineIndex) &&
+    check.id === `rate-${check.lineIndex}` &&
+    !check.decision &&
+    (check.sev === "ack" || check.sev === "confirm")
+  );
+}
+
+/** Older saved matches may still request a material price decision.
+ * Keep all other checks, recorded decisions and the original SAP plan intact.
+ */
+export function withoutMaterialPricePrompts(result: MatchResult): MatchResult {
+  if (result.existingInvoice || !result.open?.length) return result;
+  const material = new Set(
+    result.lines
+      .filter((line) => line.kind === "material")
+      .map((line) => line.index),
+  );
+  const obsolete = new Set(
+    result.open
+      .filter(
+        (check) =>
+          check.lineIndex != null &&
+          material.has(check.lineIndex) &&
+          isUnresolvedPricePrompt(check),
+      )
+      .map((check) => check.id),
+  );
+  if (!obsolete.size) return result;
+  const open = result.open.filter((check) => !obsolete.has(check.id));
+  const status =
+    result.status === "review" && !open.length && result.payload
+      ? "ready"
+      : result.status;
+  return {
+    ...result,
+    checks: result.checks.filter((check) => !obsolete.has(check.id)),
+    open,
+    status,
+    summary: summarize(status, open),
+  };
+}
+
 function severityOrder(sev: MatchCheck["sev"]) {
   return { block: 0, wait: 1, confirm: 2, ack: 3, pass: 4, unchecked: 5 }[sev];
 }
@@ -1158,6 +1241,7 @@ function effectiveRate(ln: MatchInvoiceLine): number | null {
 }
 
 function evaluateMaterialLine(args: {
+  single: SapReceiptLine | null;
   ln: MatchInvoiceLine;
   itemCode: string;
   result: LineResult;
@@ -1220,7 +1304,8 @@ function evaluateMaterialLine(args: {
         view,
         receipt,
         truck: scored.truck,
-        automaticEligible: scored.automaticEligible,
+        automaticEligible:
+          scored.automaticEligible && (!args.single || args.single === receipt),
       };
     });
 
@@ -1474,70 +1559,19 @@ function evaluateMaterialLine(args: {
     }
   }
 
-  // Rate
-  const rate = effectiveRate(ln);
-  if (rate !== null && poRate !== null && poRate > 0) {
-    const pct = ((rate - poRate) / poRate) * 100;
-    const absolutePct = Math.abs(pct);
-    const difference = Math.abs(rate - poRate);
-    const valueDifference = difference * result.allocatedQty;
-    const direction = pct < 0 ? "below" : "above";
-    if (Math.abs(pct) < 0.005) {
-      checks.push({
-        id: `rate-${i}`,
-        lineIndex: i,
-        sev: "pass",
-        title: "Rate matches the PO",
-      });
-    } else if (absolutePct <= rules.rateTolerancePct) {
-      checks.push({
-        id: `rate-${i}`,
-        lineIndex: i,
-        sev: "ack",
-        ask: "Accept the different rate?",
-        title: `Rate is ${inr(difference)} ${direction} the PO`,
-        help: `${absolutePct.toFixed(2)}% ${direction}, inside your ${rules.rateTolerancePct}% limit. Invoice value differs by ${inr(valueDifference)} before tax.`,
-        options: [
-          {
-            choice: "ok",
-            title: "Accept the vendor's rate",
-            lines: [
-              `Book ${inr(rate)}`,
-              `Difference ${inr(valueDifference)} before tax`,
-            ],
-            effect: "resolve",
-            recommended: true,
-          },
-        ],
-      });
-    } else {
-      checks.push({
-        id: `rate-${i}`,
-        lineIndex: i,
-        sev: "confirm",
-        ask: "Use the invoice rate?",
-        title: `Rate is ${inr(difference)} ${direction} the PO`,
-        help: `${vendorName} charged ${inr(rate)}; the PO says ${inr(poRate)} (${absolutePct.toFixed(2)}% ${direction}), outside your ${rules.rateTolerancePct}% limit. Confirm with a reason, or return the invoice.`,
-        options: [
-          {
-            choice: "confirm",
-            title: "Use the invoice rate",
-            lines: [
-              `Book ${inr(rate)}`,
-              `Difference ${inr(valueDifference)} before tax`,
-              "The reason is saved in the audit trail",
-            ],
-            effect: "resolve",
-            needsReason: true,
-          },
-          {
-            ...RETURN_OPTION,
-            lines: ["Ask for a corrected invoice at the PO rate"],
-          },
-        ],
-      });
-    }
-  } else {
+  // Material prices are informational. Keep an explicit earlier supplier
+  // return in effect until the reviewer undoes it.
+  const unitRate = effectiveRate(ln);
+  const rateId = `rate-${i}`;
+  if (state.decisions[rateId]?.choice === RETURN_OPTION.choice) {
+    checks.push({
+      id: rateId,
+      lineIndex: i,
+      sev: "confirm",
+      title: "Marked for supplier correction",
+      options: [RETURN_OPTION],
+    });
+  } else if (unitRate === null || poRate === null || poRate <= 0) {
     checks.push({
       id: `rate-${i}`,
       lineIndex: i,
@@ -1550,7 +1584,6 @@ function evaluateMaterialLine(args: {
   // Planned SAP lines: one per receipt used.
   let booked = 0;
   for (const candidate of selected) {
-    const unitRate = effectiveRate(ln);
     const base = candidate.receipt.price;
     const freightPerUnit =
       rules.freightPolicy === "item" &&
@@ -1704,6 +1737,13 @@ function evaluateServiceLine(args: {
           return { view, po };
         });
 
+  const suggested = suggestedPo(
+    ln,
+    candidates.filter((c) => !c.view.rejected).map((c) => c.po),
+  );
+  if (suggested)
+    for (const candidate of candidates)
+      if (candidate.po === suggested) candidate.view.descriptionMatch = true;
   if (itemOnNoPoLine)
     for (const { view } of candidates)
       view.bad.push(
@@ -1778,6 +1818,73 @@ function evaluateServiceLine(args: {
       options: [RETURN_OPTION],
     });
     return;
+  }
+  const selected = pick.po;
+  if (
+    suggested &&
+    suggested.docEntry === selected.docEntry &&
+    suggested.lineNum !== selected.lineNum
+  ) {
+    checks.push({
+      id:
+        "description-" +
+        i +
+        "-" +
+        receiptKey(selected) +
+        "-" +
+        receiptKey(suggested),
+      lineIndex: i,
+      sev: "confirm",
+      title:
+        "Check PO line " +
+        (suggested.lineNum + 1) +
+        " before using line " +
+        (selected.lineNum + 1),
+      help:
+        "The description matches " +
+        (suggested.lineRemarks || suggested.description) +
+        ". Check the amount available on that line.",
+      options: [
+        {
+          choice: "keep",
+          effect: "resolve",
+          title: "Confirm my selected line",
+          needsReason: true,
+          lines: ["Record why this PO line applies."],
+        },
+      ],
+    });
+  }
+  for (const difference of serviceDifferences(invoice, ln, selected)) {
+    const tax = difference.kind === "tax";
+    checks.push({
+      id:
+        "service-" +
+        difference.kind +
+        "-" +
+        i +
+        "-" +
+        receiptKey(selected) +
+        "-" +
+        difference.title.replace(/[^0-9]/g, ""),
+      lineIndex: i,
+      sev: tax ? "block" : "confirm",
+      title: difference.title,
+      help: tax
+        ? "Verify the invoice and PO tax details before preparing the draft."
+        : "Review the billing period on the original invoice and purchase order.",
+      options: tax
+        ? [RETURN_OPTION]
+        : [
+            {
+              choice: "checked",
+              effect: "resolve",
+              title: "Confirm the billing period",
+              needsReason: true,
+              lines: ["Explain why the period is correct."],
+            },
+          ],
+    });
   }
   result.po = {
     docNum: pick.po.docNum,

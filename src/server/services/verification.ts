@@ -227,7 +227,9 @@ function parseWeightToKg(value?: string | number | null, unit?: string) {
   if (unitFactor) return parsed * unitFactor;
 
   const raw = String(value ?? "").toLowerCase();
-  if (/(?:m\.?t\.?s?\.?|to|metric\s*ton(?:ne)?s?|tonnes?|tons?)\b/i.test(raw)) {
+  if (
+    /(?:m\.?t\.?s?\.?|t|to|t|metric\s*ton(?:ne)?s?|tonnes?|tons?)\b/i.test(raw)
+  ) {
     return parsed * 1000;
   }
 
@@ -253,7 +255,7 @@ function parseWeightMeasurement(
 
   const unit = /\b(?:kg|kgs|kilograms?)\b/i.test(raw)
     ? "kg"
-    : /\b(?:m\.?t\.?s?\.?|to|metric\s*ton(?:ne)?s?|tonnes?|tons?)\b/i.test(
+    : /\b(?:m\.?t\.?s?\.?|to|t|metric\s*ton(?:ne)?s?|tonnes?|tons?)\b/i.test(
           raw,
         )
       ? "mt"
@@ -291,6 +293,19 @@ export function verifyWeightCalculationInvariants(
     const tare = parseWeightMeasurement(doc.fields.tareWeight);
     const net = parseWeightMeasurement(doc.fields.netWeight);
     if (!gross || !tare || !net) return [];
+    // Rail invoices may carry zero placeholders. Never skip a real scale ticket.
+    if (
+      ["Invoice", "Tax Invoice"].includes(doc.type) &&
+      gross.valueKg === 0 &&
+      tare.valueKg === 0 &&
+      net.valueKg > 0 &&
+      (/^dummy$/i.test(doc.fields.weighmentNumber?.trim() ?? "") ||
+        /\b(?:weighment\s*(?:no\.?)?\s*[:=-]?\s*dummy|indian railways|rail freight)\b/i.test(
+          doc.md || "",
+        ) ||
+        /\bindian railways\b/i.test(doc.fields.transporterName ?? ""))
+    )
+      return [];
 
     const units = [gross.unit, tare.unit, net.unit];
     const hasExplicitUnit = units.some(Boolean);
@@ -748,12 +763,7 @@ function getSellerChainRoleSelection(
         isInternalCompanyName(String(invoice.fields.buyerName ?? "")),
       )
       .map((invoice) =>
-        getPartyIdentity(
-          invoice,
-          comparisonOptions,
-          "buyerGstin",
-          "buyerName",
-        ),
+        getPartyIdentity(invoice, comparisonOptions, "buyerGstin", "buyerName"),
       ),
   );
   const finalBuyers = uniquePartyIdentities([

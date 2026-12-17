@@ -52,9 +52,13 @@ export function RecordedInvoiceReview({
   const evidence = recorded.evidence;
   const duplicate = result.checks.find((check) => check.id === "dup");
   const closed = result.status === "closed";
+  const uncertain = recorded.comparison === "possible";
   const sameTotal =
-    evidence?.total != null && invoice.total != null
-      ? Math.abs(evidence.total - invoice.total) < 0.5
+    evidence?.total != null &&
+    invoice.total != null &&
+    invoice.currency &&
+    invoice.currency === evidence.currency
+      ? Math.round(evidence.total * 100) === Math.round(invoice.total * 100)
       : null;
   const facts: Array<{ label: string; ok: boolean | null; text: string }> = [
     {
@@ -83,7 +87,11 @@ export function RecordedInvoiceReview({
       <header className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-[16px] font-semibold text-[#111827]">
-            {closed ? "Closed, already in SAP" : "Already in SAP"}
+            {uncertain
+              ? "Possible duplicate in SAP"
+              : closed
+                ? "Closed, already in SAP"
+                : "Already in SAP"}
           </h2>
           <div className="flex items-center gap-3 text-[10px] text-[#8a7f72]">
             <span className="rounded-full bg-[#fdf1dc] px-2 py-1 font-semibold uppercase text-[#8a5207]">
@@ -107,6 +115,25 @@ export function RecordedInvoiceReview({
           <b>A/P Invoice {recorded.docNum}</b> ·{" "}
           {postedByApp ? "posted from this app" : "not posted from this app"}
         </p>
+        {evidence?.withholding ? (
+          <p className="text-sm">
+            Before TDS {amount(evidence.total, evidence.currency)} · TDS{" "}
+            {amount(evidence.withholding, evidence.currency)} · After TDS{" "}
+            {amount(evidence.netPayable ?? null, evidence.currency)}
+          </p>
+        ) : null}
+        {evidence?.settled && (
+          <p className="text-sm font-medium">
+            SAP shows A/P invoice {recorded.docNum} as settled.
+          </p>
+        )}
+        {uncertain && (
+          <p className="text-sm text-amber-900">
+            Check the supplier reference, currency and totals. Invoice date{" "}
+            {invoice.invoiceDate || "unknown"} · SAP supplier invoice date{" "}
+            {evidence?.invoiceDate || "unknown"}. Draft creation is blocked.
+          </p>
+        )}
         <ul className="grid gap-1.5 sm:grid-cols-3">
           {facts.map((fact) => (
             <li
@@ -156,7 +183,11 @@ export function RecordedInvoiceReview({
           {error}
         </p>
       ) : null}
-      {!readOnly && duplicate && !duplicate.decision && !closed ? (
+      {!uncertain &&
+      !readOnly &&
+      duplicate &&
+      !duplicate.decision &&
+      !closed ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e0d8cc] bg-[#faf8f4] px-4 py-3">
           <div className="min-w-0">
             <p className="text-[12px] font-semibold text-[#111827]">

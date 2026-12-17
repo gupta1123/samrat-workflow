@@ -641,7 +641,19 @@ test("no attachment is fabricated when selected documents have none", () => {
 test("different GRPO attachment groups do not block a combined draft or pick one group", () => {
   const rows = openRows();
   rows[1].AtcEntry += 1;
-  const fields = openDocumentDraftFields(plan(), { grpos: rows, pos: [] });
+  const groups = new Map<number, number>();
+  const fields = openDocumentDraftFields(
+    plan(),
+    { grpos: rows, pos: [] },
+    groups,
+  );
+  assert.deepEqual(
+    [...groups],
+    [
+      [8431, 240149],
+      [8433, 240150],
+    ],
+  );
   assert.deepEqual(fields, { Series: 2014 });
   const { payload } = buildMatchedDraftPayload({
     caseId: "combined",

@@ -12,6 +12,7 @@ function integer(value: unknown): number | null {
 export function openDocumentDraftFields(
   plan: PlannedPayload,
   rows: { grpos: Record<string, unknown>[]; pos: Record<string, unknown>[] },
+  receiptEntries?: Map<number, number>,
 ): { Series: number; AttachmentEntry?: number } {
   const series = new Set<number>();
   const attachments = new Set<number>();
@@ -48,7 +49,17 @@ export function openDocumentDraftFields(
           `SAP document ${line.baseDocNum} returned an invalid attachment reference.`,
         );
       }
-      if (attachment !== null && attachment > 0) attachments.add(attachment);
+      if (attachment !== null && attachment > 0) {
+        attachments.add(attachment);
+        if (line.baseType === 20 && receiptEntries) {
+          const previous = receiptEntries.get(line.baseEntry);
+          if (previous && previous !== attachment)
+            throw new MatchDraftError(
+              "Conflicting receipt attachments. Refresh the match.",
+            );
+          receiptEntries.set(line.baseEntry, attachment);
+        }
+      }
     }
   }
   if (series.size !== 1) {
@@ -60,7 +71,7 @@ export function openDocumentDraftFields(
     Series: [...series][0],
     // AttachmentEntry is optional and belongs to the document header. Multiple
     // GRPO attachment groups cannot be represented by picking one of them.
-    // Keep their attachments on the linked base documents instead.
+    // The draft route combines multiple GRPO groups before submission.
     ...(attachments.size === 1 ? { AttachmentEntry: [...attachments][0] } : {}),
   };
 }

@@ -135,8 +135,8 @@ export function SapMatchingRulesEditor({
           <label className="block">
             <span className="font-semibold">Unit price tolerance (%)</span>
             <span className="mt-0.5 block text-[10px] text-[#8a7f72]">
-              Invoice Unit Price above or below the PO Unit Price by more than
-              this needs a written reason.
+              For services and non-stock items only. A price difference above
+              this limit needs a written reason.
             </span>
             <input
               className={`${input} mt-1 w-full`}

@@ -8,11 +8,8 @@ import { Fragment } from "react";
 import {
   candidateEvidence,
   itemIdentificationLabel,
-  quantityBalances,
   type EvidenceRow,
 } from "@/lib/sap-match/evidence";
-import { poNotOnInvoice } from "@/lib/sap-match/candidate-ranking";
-import { inr, qty } from "./format";
 
 const color = {
   Matched: "text-[#24583e]",
@@ -257,19 +254,21 @@ export function ItemMatchingEvidence({
   const identification = line.itemIdentification;
   const explanation = !line.itemCode
     ? "No SAP item has been linked yet. Any suggested item needs your confirmation before it can be used."
-    : identification?.method === "exact-code"
-      ? null
-      : identification?.method === "saved-mapping"
-        ? identification.scope === "supplier"
-          ? "A saved link for this supplier connects the invoice item to this SAP item. The SAP name comes from Item Master."
-          : identification.scope === "shared"
-            ? "A saved shared item link connects the invoice item to this SAP item. The SAP name comes from Item Master."
-            : "A saved item link connects the invoice item to this SAP item. Its scope was not recorded in this check. The SAP name comes from Item Master."
-        : identification?.method === "confirmed-po-line"
-          ? line.kind === "non-stock"
-            ? "You confirmed the SAP accounting item and PO line for this invoice. This does not claim the generic SAP item name is the product description; no reusable item mapping was saved."
-            : "You confirmed this non-stock SAP item by selecting its PO line for this service. This selection applies to this invoice; no reusable item mapping was saved."
-          : "This saved check contains the SAP item, but does not record how it was identified. Re-check to record the matching method.";
+    : identification?.method === "single-receipt"
+      ? "The invoice and receipt each have one item. The supplier, reference, product, quantity and unit match. This link applies only to this invoice."
+      : identification?.method === "exact-code"
+        ? null
+        : identification?.method === "saved-mapping"
+          ? identification.scope === "supplier"
+            ? "A saved link for this supplier connects the invoice item to this SAP item. The SAP name comes from Item Master."
+            : identification.scope === "shared"
+              ? "A saved shared item link connects the invoice item to this SAP item. The SAP name comes from Item Master."
+              : "A saved item link connects the invoice item to this SAP item. Its scope was not recorded in this check. The SAP name comes from Item Master."
+          : identification?.method === "confirmed-po-line"
+            ? line.kind === "non-stock"
+              ? "You confirmed the SAP accounting item and PO line for this invoice. This does not claim the generic SAP item name is the product description; no reusable item mapping was saved."
+              : "You confirmed this non-stock SAP item by selecting its PO line for this service. This selection applies to this invoice; no reusable item mapping was saved."
+            : "This saved check contains the SAP item, but does not record how it was identified. Re-check to record the matching method.";
   const sameName =
     Boolean(line.itemName) &&
     normalizedText(source?.description) === normalizedText(line.itemName);

@@ -11,7 +11,10 @@ import { randomUUID } from "node:crypto";
 
 import { dbCheck } from "@/server/api/helpers";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
-import { evaluateMatch } from "@/lib/sap-match/engine";
+import {
+  evaluateMatch,
+  withoutMaterialPricePrompts,
+} from "@/lib/sap-match/engine";
 import { reviewFlowOf } from "@/lib/sap-match/review-flow";
 import { computeCaseMatch, loadMatchState, type CaseMatch } from "./match-data";
 import { settleLogisticsForPoLineCase } from "./settle-logistics";
@@ -62,7 +65,58 @@ export async function readSapMatchJob(db: Db, userId: string, caseId: string) {
     .eq("owner_user_id", userId)
     .maybeSingle();
   dbCheck(error);
-  return data as unknown as SapMatchJobRow | null;
+  const job = data as unknown as SapMatchJobRow | null;
+  if (
+    job?.status === "succeeded" &&
+    job.result?.available &&
+    job.result.result
+  ) {
+    job.result.result = withoutMaterialPricePrompts(job.result.result);
+  }
+  return job;
+}
+
+/** Claim the version we read so concurrent tabs cannot reset a running job. */
+export function staleMatch(
+  job: Pick<SapMatchJobRow, "status" | "finished_at">,
+  now = Date.now(),
+) {
+  return (
+    job.status === "succeeded" &&
+    !!job.finished_at &&
+    now - Date.parse(job.finished_at) >= SNAPSHOT_MAX_AGE_MS
+  );
+}
+export async function refreshOldMatch(
+  db: Db,
+  userId: string,
+  caseId: string,
+  job: SapMatchJobRow,
+) {
+  const now = new Date().toISOString();
+  const { error } = await db
+    .from("sap_match_jobs")
+    .update({
+      version: job.version + 1,
+      status: "queued",
+      stage: "Refreshing SAP match",
+      result: null,
+      error: null,
+      attempt_count: 0,
+      next_run_at: now,
+      locked_at: null,
+      locked_by: null,
+      requested_at: now,
+      started_at: null,
+      finished_at: null,
+    })
+    .eq("case_id", caseId)
+    .eq("owner_user_id", userId)
+    .eq("version", job.version)
+    .eq("status", "succeeded")
+    .eq("finished_at", job.finished_at!);
+  dbCheck(error);
+  return readSapMatchJob(db, userId, caseId);
 }
 
 /** Postgres jsonb rejects U+0000, which SAP free-text fields can contain. */

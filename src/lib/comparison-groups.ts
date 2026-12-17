@@ -147,18 +147,57 @@ async function getResponseError(response: Response) {
   return `Request failed with status ${response.status}`;
 }
 
-export async function fetchComparisonGroups() {
-  const response = await apiFetch("/api/settings/comparison-groups", {
-    method: "GET",
-    cache: "no-store",
-  });
+const COMPARISON_GROUPS_TTL_MS = 5 * 60 * 1000;
 
-  if (!response.ok) {
-    throw new Error(await getResponseError(response));
+let cachedComparisonGroups: {
+  groups: ComparisonFieldGroup[];
+  expiresAt: number;
+} | null = null;
+let pendingComparisonGroups: Promise<ComparisonFieldGroup[]> | null = null;
+
+export function invalidateComparisonGroupsCache() {
+  cachedComparisonGroups = null;
+  pendingComparisonGroups = null;
+}
+
+export async function fetchComparisonGroups(options?: { force?: boolean }) {
+  const force = options?.force === true;
+  if (
+    !force &&
+    cachedComparisonGroups &&
+    cachedComparisonGroups.expiresAt > Date.now()
+  ) {
+    return cachedComparisonGroups.groups;
+  }
+  if (!force && pendingComparisonGroups) {
+    return pendingComparisonGroups;
   }
 
-  const payload = (await response.json()) as { groups?: unknown };
-  return sanitizeComparisonGroups(payload.groups);
+  const request = apiFetch("/api/settings/comparison-groups", {
+    method: "GET",
+    cache: "no-store",
+  })
+    .then(async (response) => {
+      if (!response.ok) {
+        throw new Error(await getResponseError(response));
+      }
+
+      const payload = (await response.json()) as { groups?: unknown };
+      const groups = sanitizeComparisonGroups(payload.groups);
+      cachedComparisonGroups = {
+        groups,
+        expiresAt: Date.now() + COMPARISON_GROUPS_TTL_MS,
+      };
+      return groups;
+    })
+    .finally(() => {
+      if (pendingComparisonGroups === request) {
+        pendingComparisonGroups = null;
+      }
+    });
+
+  pendingComparisonGroups = request;
+  return request;
 }
 
 export async function saveComparisonGroups(groups: ComparisonFieldGroup[]) {
@@ -172,6 +211,7 @@ export async function saveComparisonGroups(groups: ComparisonFieldGroup[]) {
     throw new Error(await getResponseError(response));
   }
 
+  invalidateComparisonGroupsCache();
   return response.json() as Promise<{
     success: boolean;
     groups: ComparisonFieldGroup[];

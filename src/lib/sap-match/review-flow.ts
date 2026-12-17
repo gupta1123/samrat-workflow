@@ -14,6 +14,7 @@ export type ReviewFlow =
 export function reviewFlowOf(
   result: Pick<MatchResult, "lines" | "existingInvoice">,
 ): ReviewFlow | null {
+  if (result.existingInvoice?.comparison === "possible") return null;
   if (result.existingInvoice) return "already_recorded";
   const flows = new Set<ReviewFlow>();
   for (const line of result.lines) {

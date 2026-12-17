@@ -127,10 +127,6 @@ export function MatchLineCard({
     value == null ? "—" : `${qty(value)}${unit ? ` ${unit}` : ""}`;
   const problems = receiptProblems(invoice, line);
 
-  const rateDelta =
-    !service && line.po?.rate != null && line.invoiceRate != null
-      ? line.invoiceRate - line.po.rate
-      : null;
   const grpoNumbers = [
     ...new Set(
       selected
@@ -154,8 +150,6 @@ export function MatchLineCard({
         .map((candidate) => inr(candidate.price)),
     ),
   ];
-  const invoicePrice = `${inr(line.invoiceRate)}${rateDelta !== null && Math.abs(rateDelta) > 0.005 ? ` (${rateDelta > 0 ? "+" : "−"}${inr(Math.abs(rateDelta))})` : ""}`;
-
   const header = (label: string, reference: string) => (
     <th scope="col" className="px-3 py-1.5 text-left font-semibold">
       <span className="block text-[10px] font-medium uppercase tracking-wider text-[#8a7f72]">
@@ -424,15 +418,7 @@ export function MatchLineCard({
                           value={grpoRates.join(" / ") || "—"}
                           dim={!grpoRates.length}
                         />
-                        <Cell
-                          value={invoicePrice}
-                          tone={toneOf(checks, [`rate-${line.index}`])}
-                          note={
-                            grpoRateFallback
-                              ? `Compared with GRPO${grpoNumbers[0] != null ? ` ${grpoNumbers[0]}` : ""} price`
-                              : undefined
-                          }
-                        />
+                        <Cell value={inr(line.invoiceRate)} />
                       </tr>
                       <tr className="border-t border-[#f0ece4]">
                         {rowLabel("Line total")}
@@ -487,7 +473,9 @@ export function MatchLineCard({
                   locked={locked}
                   busy={busy}
                   priceReview={
-                    !locked && check.id === `rate-${line.index}`
+                    !locked &&
+                    line.kind !== "material" &&
+                    check.id === `rate-${line.index}`
                       ? priceReviewDetails(invoice, line, rateTolerancePct)
                       : undefined
                   }

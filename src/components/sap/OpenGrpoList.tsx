@@ -34,7 +34,10 @@ import { CaseConfirmDialog } from "@/components/cases/CaseConfirmDialog";
 
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { CaseQuickView } from "@/components/cases/CaseQuickView";
+import {
+  CaseQuickView,
+  QuickViewProvider,
+} from "@/components/cases/CaseQuickView";
 import {
   Popover,
   PopoverContent,
@@ -362,15 +365,7 @@ function GrpoRows({
               ) : (
                 <>
                   {reviewable ? (
-                    <CaseQuickView caseId={upload.caseId} reviewable>
-                      <div>
-                        <p className="font-semibold text-lg">
-                          {record.vendorName}
-                        </p>
-                        Invoice {invoice} · GRPO {record.docNumber} ·{" "}
-                        {status.label}
-                      </div>
-                    </CaseQuickView>
+                    <CaseQuickView caseId={upload.caseId} />
                   ) : retry ? (
                     <Button
                       variant="outline"
@@ -711,305 +706,333 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
   }, [data, tab, loading, visibleReceipts, visible]);
 
   return (
-    <section className="mt-4">
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 mb-3">
-        {(Object.keys(filters) as ReceiptFilter[]).map((key) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={group === key}
-            onClick={() => {
-              setGroup(key);
-              setPage(0);
-            }}
-            className={`flex items-center justify-between gap-1 rounded-xl border px-3 py-3 text-left text-sm font-medium ${group === key ? "bg-[#452817] border-[#452817] text-white" : "bg-white border-[#ded5c9] hover:border-[#865f44]"}`}
-          >
-            {filters[key]}
-            <span
-              className={`rounded-md px-2 py-0.5 tabular-nums font-semibold ${group === key ? "bg-white/15" : tones[key]}`}
+    <QuickViewProvider
+      items={stillOpen.flatMap((record) => {
+        const upload = displayed?.uploads[String(record.docEntry)];
+        return upload &&
+          !upload.deleted &&
+          ["completed", "accepted", "rejected"].includes(upload.status)
+          ? [
+              {
+                id: upload.caseId,
+                title: record.vendorName || "Supplier",
+                reference: "GRPO " + record.docNumber,
+                status: upload.status,
+                drafted:
+                  !!upload.sapDraft && upload.sapDraft.status !== "not_created",
+              },
+            ]
+          : [];
+      })}
+      onChanged={() => {
+        invalidateOpenReceiptCache();
+        setRequest({ force: false });
+      }}
+    >
+      <section className="mt-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 mb-3">
+          {(Object.keys(filters) as ReceiptFilter[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={group === key}
+              onClick={() => {
+                setGroup(key);
+                setPage(0);
+              }}
+              className={`flex items-center justify-between gap-1 rounded-xl border px-3 py-3 text-left text-sm font-medium ${group === key ? "bg-[#452817] border-[#452817] text-white" : "bg-white border-[#ded5c9] hover:border-[#865f44]"}`}
             >
-              {displayed ? counts[key] : "—"}
-            </span>
-          </button>
-        ))}
-      </div>
-      {actionError ? (
-        <p
-          role="alert"
-          className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800"
-        >
-          {actionError}
-        </p>
-      ) : null}
-      {actionCase ? (
-        <p role="status" className="mb-3 text-sm">
-          <Link
-            className="text-[#6b3d20] underline"
-            href={`/cases/${actionCase}`}
-          >
-            Open the saved case
-          </Link>
-        </p>
-      ) : null}
-      {busyEntry ? (
-        <p role="status" className="mb-3 text-sm">
-          {deleting
-            ? "Moving case to Recycle Bin…"
-            : `${progress ?? "Starting analysis…"} Keep this page open until the case is saved.`}
-        </p>
-      ) : null}
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="flex h-11 min-w-0 flex-[1_1_280px] items-center gap-2 rounded-xl border border-[#ddd4c8] bg-white px-3.5 focus-within:border-[#b9a78f] focus-within:ring-4 focus-within:ring-[#6b3d20]/10">
-          <Search className="h-4 w-4 shrink-0 text-[#9a8f84]" />
-          <input
-            aria-label="Search unbilled receipts"
-            placeholder="Supplier, invoice, truck, GRPO, PO or item"
-            maxLength={100}
-            value={text}
-            onChange={(event) => {
-              setText(event.target.value);
-              setPage(0);
-            }}
-            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[#9a8f84]"
-          />
-        </label>
-        <select
-          aria-label="Upload status"
-          className="border rounded-lg bg-white text-sm h-10 px-2"
-          value={tab}
-          onChange={(e) => changeTab(e.target.value as typeof tab)}
-        >
-          <option value="all">All uploads</option>
-          <option value="yes">Uploaded</option>
-          <option value="no">Not uploaded</option>
-        </select>
-        <div className="flex items-center gap-1 text-xs text-stone-600">
-          <input
-            type="date"
-            className="rounded-lg border bg-white p-2 h-10"
-            aria-label="Receipt date from"
-            max={to}
-            value={from}
-            onChange={(e) => {
-              setFrom(e.target.value);
-              setPage(0);
-            }}
-          />
-          to
-          <input
-            type="date"
-            className="rounded-lg border bg-white p-2 h-10"
-            aria-label="Receipt date to"
-            min={from}
-            value={to}
-            onChange={(e) => {
-              setTo(e.target.value);
-              setPage(0);
-            }}
-          />
+              {filters[key]}
+              <span
+                className={`rounded-md px-2 py-0.5 tabular-nums font-semibold ${group === key ? "bg-white/15" : tones[key]}`}
+              >
+                {displayed ? counts[key] : "—"}
+              </span>
+            </button>
+          ))}
         </div>
-        {(text || from || to || tab !== "all" || group !== "all") && (
-          <button
-            className="text-xs underline"
-            onClick={() => {
-              setText("");
-              setFrom("");
-              setTo("");
-              changeTab("all");
-            }}
+        {actionError ? (
+          <p
+            role="alert"
+            className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800"
           >
-            Reset
-          </button>
-        )}
-        <div
-          role="status"
-          className="flex flex-wrap items-center gap-2 text-xs text-[#71675e]"
-        >
-          {data?.fetchedAt && (
-            <time dateTime={data.fetchedAt}>
-              Last updated {sapTime.format(new Date(data.fetchedAt))} IST
-            </time>
+            {actionError}
+          </p>
+        ) : null}
+        {actionCase ? (
+          <p role="status" className="mb-3 text-sm">
+            <Link
+              className="text-[#6b3d20] underline"
+              href={`/cases/${actionCase}`}
+            >
+              Open the saved case
+            </Link>
+          </p>
+        ) : null}
+        {busyEntry ? (
+          <p role="status" className="mb-3 text-sm">
+            {deleting
+              ? "Moving case to Recycle Bin…"
+              : `${progress ?? "Starting analysis…"} Keep this page open until the case is saved.`}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex h-11 min-w-0 flex-[1_1_280px] items-center gap-2 rounded-xl border border-[#ddd4c8] bg-white px-3.5 focus-within:border-[#b9a78f] focus-within:ring-4 focus-within:ring-[#6b3d20]/10">
+            <Search className="h-4 w-4 shrink-0 text-[#9a8f84]" />
+            <input
+              aria-label="Search unbilled receipts"
+              placeholder="Supplier, invoice, truck, GRPO, PO or item"
+              maxLength={100}
+              value={text}
+              onChange={(event) => {
+                setText(event.target.value);
+                setPage(0);
+              }}
+              className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-[#9a8f84]"
+            />
+          </label>
+          <select
+            aria-label="Upload status"
+            className="border rounded-lg bg-white text-sm h-10 px-2"
+            value={tab}
+            onChange={(e) => changeTab(e.target.value as typeof tab)}
+          >
+            <option value="all">All uploads</option>
+            <option value="yes">Uploaded</option>
+            <option value="no">Not uploaded</option>
+          </select>
+          <div className="flex items-center gap-1 text-xs text-stone-600">
+            <input
+              type="date"
+              className="rounded-lg border bg-white p-2 h-10"
+              aria-label="Receipt date from"
+              max={to}
+              value={from}
+              onChange={(e) => {
+                setFrom(e.target.value);
+                setPage(0);
+              }}
+            />
+            to
+            <input
+              type="date"
+              className="rounded-lg border bg-white p-2 h-10"
+              aria-label="Receipt date to"
+              min={from}
+              value={to}
+              onChange={(e) => {
+                setTo(e.target.value);
+                setPage(0);
+              }}
+            />
+          </div>
+          {(text || from || to || tab !== "all" || group !== "all") && (
+            <button
+              className="text-xs underline"
+              onClick={() => {
+                setText("");
+                setFrom("");
+                setTo("");
+                changeTab("all");
+              }}
+            >
+              Reset
+            </button>
           )}
-          {loading && data && (
-            <span className="font-medium text-[#6b3d20]">
-              Updating receipts…
-            </span>
-          )}
-        </div>
-        <Button
-          variant="outline"
-          className="h-11 rounded-xl border-[#ddd4c8] bg-white px-4 text-sm"
-          disabled={loading || !!busyEntry}
-          onClick={refreshReceipts}
-        >
-          {loading ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <RefreshCw className="h-4 w-4" />
-          )}
-          Refresh
-        </Button>
-      </div>
-
-      {initialLoading && loadedCount > 0 ? (
-        <p role="status" className="mt-3 text-sm text-[#81766b]">
-          Loading receipts from SAP… {number.format(loadedCount)} received
-        </p>
-      ) : null}
-
-      {error ? (
-        <div
-          role="alert"
-          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"
-        >
-          <span>
-            {data
-              ? "We couldn’t update your receipts. You’re seeing the last saved list."
-              : error}
-          </span>
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-2 text-xs text-[#71675e]"
+          >
+            {data?.fetchedAt && (
+              <time dateTime={data.fetchedAt}>
+                Last updated {sapTime.format(new Date(data.fetchedAt))} IST
+              </time>
+            )}
+            {loading && data && (
+              <span className="font-medium text-[#6b3d20]">
+                Updating receipts…
+              </span>
+            )}
+          </div>
           <Button
             variant="outline"
-            className="h-9 bg-white"
+            className="h-11 rounded-xl border-[#ddd4c8] bg-white px-4 text-sm"
+            disabled={loading || !!busyEntry}
             onClick={refreshReceipts}
           >
-            Try again
+            {loading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            Refresh
           </Button>
         </div>
-      ) : null}
 
-      <div className="mt-3 max-h-[65vh] overflow-auto rounded-xl border border-[#e2dacf] bg-white">
-        <table
-          className="w-full min-w-[1000px] border-collapse text-sm"
-          aria-busy={initialLoading && !visibleReceipts.length}
-        >
-          <thead>
-            <tr>
-              <th className={HEAD}>GRPO</th>
-              <th className={HEAD}>Supplier</th>
-              <th className={HEAD}>Invoice / Truck</th>
-              <th className={HEAD}>PO / Items</th>
-              <th className={HEAD + " text-right"}>Left to bill</th>
-              <th className={HEAD + " text-right"}>Invoice total</th>
-              <th className={HEAD}>Status / Age</th>
-              <th className={HEAD + " text-right"}>Action</th>
-            </tr>
-          </thead>
-          {initialLoading && !visibleReceipts.length ? (
-            <SkeletonRows />
-          ) : (
-            visibleReceipts.map((record) => (
-              <GrpoRows
-                key={record.id}
-                record={record}
-                upload={displayed?.uploads[String(record.docEntry)]}
-                pdf={displayed?.pdfs?.[String(record.docEntry)]}
-                existingDraft={displayed?.drafts?.[String(record.docEntry)]}
-                automaticStatus={
-                  displayed?.automaticStatuses?.[String(record.docEntry)]
-                }
-                busy={busyEntry !== null || loading || !!error}
-                progress={busyEntry === record.docEntry ? progress : null}
-                onImport={() => void importReceipt(String(record.docEntry))}
-                onRetry={() => {
-                  const upload = displayed?.uploads[String(record.docEntry)];
-                  if (upload)
-                    void retryAnalysis(String(record.docEntry), upload.caseId);
-                }}
-                onDelete={() => {
-                  const upload = displayed?.uploads[String(record.docEntry)];
-                  if (upload)
-                    setPendingDelete({
-                      entry: String(record.docEntry),
-                      caseId: upload.caseId,
-                      number: record.docNumber ?? String(record.docEntry),
-                    });
-                }}
-              />
-            ))
-          )}
-        </table>
-      </div>
+        {initialLoading && loadedCount > 0 ? (
+          <p role="status" className="mt-3 text-sm text-[#81766b]">
+            Loading receipts from SAP… {number.format(loadedCount)} received
+          </p>
+        ) : null}
 
-      {data && !stillOpen.length ? (
-        <p className="mt-10 text-center text-sm text-[#81766b]">
-          {search
-            ? "Nothing found. Try another word."
-            : "No receipts match these filters."}
-        </p>
-      ) : null}
-
-      {displayed && stillOpen.length > 0 ? (
-        <footer className="mt-5 flex flex-wrap items-center justify-between gap-3 text-sm text-[#81766b]">
-          <span>
-            {number.format(firstRow + 1)}–
-            {number.format(firstRow + visibleReceipts.length)}
-            {" of "}
-            {number.format(stillOpen.length)} {initialLoading ? "loaded " : ""}
-            {stillOpen.length === 1 ? "receipt" : "receipts"}
-          </span>
-          <nav
-            aria-label="Receipt pagination"
-            className="flex flex-wrap items-center gap-1.5"
+        {error ? (
+          <div
+            role="alert"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"
           >
+            <span>
+              {data
+                ? "We couldn’t update your receipts. You’re seeing the last saved list."
+                : error}
+            </span>
             <Button
               variant="outline"
               className="h-9 bg-white"
-              disabled={currentPage === 0 || initialLoading}
-              onClick={() => setPage(currentPage - 1)}
+              onClick={refreshReceipts}
             >
-              Previous
+              Try again
             </Button>
-            {Array.from({ length: pageCount }, (_, index) => {
-              const visible =
-                index === 0 ||
-                index === pageCount - 1 ||
-                Math.abs(index - currentPage) <= 2;
-              if (!visible)
-                return index === 1 || index === pageCount - 2 ? (
-                  <span key={index} className="px-1">
-                    …
-                  </span>
-                ) : null;
-              return (
-                <Button
-                  key={index}
-                  variant="outline"
-                  aria-label={`Page ${index + 1}`}
-                  aria-current={index === currentPage ? "page" : undefined}
-                  disabled={initialLoading}
-                  onClick={() => setPage(index)}
-                  className={`h-9 min-w-9 px-2 ${index === currentPage ? "border-[#6b3d20] bg-[#6b3d20] text-white hover:bg-[#6b3d20] hover:text-white" : "bg-white"}`}
-                >
-                  {index + 1}
-                </Button>
-              );
-            })}
-            <Button
-              variant="outline"
-              className="h-9 bg-white"
-              disabled={currentPage + 1 >= pageCount || initialLoading}
-              onClick={() => setPage(currentPage + 1)}
+          </div>
+        ) : null}
+
+        <div className="mt-3 max-h-[65vh] overflow-auto rounded-xl border border-[#e2dacf] bg-white">
+          <table
+            className="w-full min-w-[1000px] border-collapse text-sm"
+            aria-busy={initialLoading && !visibleReceipts.length}
+          >
+            <thead>
+              <tr>
+                <th className={HEAD}>GRPO</th>
+                <th className={HEAD}>Supplier</th>
+                <th className={HEAD}>Invoice / Truck</th>
+                <th className={HEAD}>PO / Items</th>
+                <th className={HEAD + " text-right"}>Left to bill</th>
+                <th className={HEAD + " text-right"}>Invoice total</th>
+                <th className={HEAD}>Status / Age</th>
+                <th className={HEAD + " text-right"}>Action</th>
+              </tr>
+            </thead>
+            {initialLoading && !visibleReceipts.length ? (
+              <SkeletonRows />
+            ) : (
+              visibleReceipts.map((record) => (
+                <GrpoRows
+                  key={record.id}
+                  record={record}
+                  upload={displayed?.uploads[String(record.docEntry)]}
+                  pdf={displayed?.pdfs?.[String(record.docEntry)]}
+                  existingDraft={displayed?.drafts?.[String(record.docEntry)]}
+                  automaticStatus={
+                    displayed?.automaticStatuses?.[String(record.docEntry)]
+                  }
+                  busy={busyEntry !== null || loading || !!error}
+                  progress={busyEntry === record.docEntry ? progress : null}
+                  onImport={() => void importReceipt(String(record.docEntry))}
+                  onRetry={() => {
+                    const upload = displayed?.uploads[String(record.docEntry)];
+                    if (upload)
+                      void retryAnalysis(
+                        String(record.docEntry),
+                        upload.caseId,
+                      );
+                  }}
+                  onDelete={() => {
+                    const upload = displayed?.uploads[String(record.docEntry)];
+                    if (upload)
+                      setPendingDelete({
+                        entry: String(record.docEntry),
+                        caseId: upload.caseId,
+                        number: record.docNumber ?? String(record.docEntry),
+                      });
+                  }}
+                />
+              ))
+            )}
+          </table>
+        </div>
+
+        {data && !stillOpen.length ? (
+          <p className="mt-10 text-center text-sm text-[#81766b]">
+            {search
+              ? "Nothing found. Try another word."
+              : "No receipts match these filters."}
+          </p>
+        ) : null}
+
+        {displayed && stillOpen.length > 0 ? (
+          <footer className="mt-5 flex flex-wrap items-center justify-between gap-3 text-sm text-[#81766b]">
+            <span>
+              {number.format(firstRow + 1)}–
+              {number.format(firstRow + visibleReceipts.length)}
+              {" of "}
+              {number.format(stillOpen.length)}{" "}
+              {initialLoading ? "loaded " : ""}
+              {stillOpen.length === 1 ? "receipt" : "receipts"}
+            </span>
+            <nav
+              aria-label="Receipt pagination"
+              className="flex flex-wrap items-center gap-1.5"
             >
-              Next
-            </Button>
-          </nav>
-        </footer>
-      ) : null}
-      <CaseConfirmDialog
-        open={Boolean(pendingDelete)}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setPendingDelete(null);
-        }}
-        title="Delete this case?"
-        description={
-          pendingDelete
-            ? `The case for receipt ${pendingDelete.number} will be moved to Recycle Bin. You can restore it there.`
-            : ""
-        }
-        confirmLabel="Move to Recycle Bin"
-        loading={deleting}
-        onConfirm={deleteReceiptCase}
-      />
-    </section>
+              <Button
+                variant="outline"
+                className="h-9 bg-white"
+                disabled={currentPage === 0 || initialLoading}
+                onClick={() => setPage(currentPage - 1)}
+              >
+                Previous
+              </Button>
+              {Array.from({ length: pageCount }, (_, index) => {
+                const visible =
+                  index === 0 ||
+                  index === pageCount - 1 ||
+                  Math.abs(index - currentPage) <= 2;
+                if (!visible)
+                  return index === 1 || index === pageCount - 2 ? (
+                    <span key={index} className="px-1">
+                      …
+                    </span>
+                  ) : null;
+                return (
+                  <Button
+                    key={index}
+                    variant="outline"
+                    aria-label={`Page ${index + 1}`}
+                    aria-current={index === currentPage ? "page" : undefined}
+                    disabled={initialLoading}
+                    onClick={() => setPage(index)}
+                    className={`h-9 min-w-9 px-2 ${index === currentPage ? "border-[#6b3d20] bg-[#6b3d20] text-white hover:bg-[#6b3d20] hover:text-white" : "bg-white"}`}
+                  >
+                    {index + 1}
+                  </Button>
+                );
+              })}
+              <Button
+                variant="outline"
+                className="h-9 bg-white"
+                disabled={currentPage + 1 >= pageCount || initialLoading}
+                onClick={() => setPage(currentPage + 1)}
+              >
+                Next
+              </Button>
+            </nav>
+          </footer>
+        ) : null}
+        <CaseConfirmDialog
+          open={Boolean(pendingDelete)}
+          onOpenChange={(open) => {
+            if (!open && !deleting) setPendingDelete(null);
+          }}
+          title="Delete this case?"
+          description={
+            pendingDelete
+              ? `The case for receipt ${pendingDelete.number} will be moved to Recycle Bin. You can restore it there.`
+              : ""
+          }
+          confirmLabel="Move to Recycle Bin"
+          loading={deleting}
+          onConfirm={deleteReceiptCase}
+        />
+      </section>
+    </QuickViewProvider>
   );
 }

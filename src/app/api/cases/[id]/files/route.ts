@@ -4,7 +4,7 @@ import {
   dbCheck,
   jsonBody,
   mapCase,
-  ownedCase,
+  ownedCaseMeta,
   uuid,
   withUser,
 } from "@/server/api/helpers";
@@ -71,7 +71,7 @@ export async function GET(request: Request, context: Context) {
 export async function POST(request: Request, context: Context) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
-    await ownedCase(db, user, id);
+    await ownedCaseMeta(db, user, id);
     const body = await jsonBody(request);
     const ids = await verifyUploads(db, user, body.uploadIds);
     const { data, error } = await db.rpc("attach_case_uploads", {
@@ -137,7 +137,7 @@ export async function DELETE(request: Request, context: Context) {
     }
     const fileUuid = uuid(rawFileId.trim());
 
-    const row = await ownedCase(db, user, id);
+    const row = await ownedCaseMeta(db, user, id);
 
     // Draft cases keep the original transactional remove path.
     if (row.status === "draft") {

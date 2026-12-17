@@ -12,11 +12,18 @@ import { draftSelectionsComplete } from "@/lib/sap-draft-fields";
 import { SearchSelect } from "@/components/ui/search-select";
 import { PostingFieldGrid } from "./PostingFieldGrid";
 
+const formatWeight = (value: number) =>
+  value.toLocaleString("en-IN", {
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 6,
+  }) + " MT";
+
 /** Only fetch SAP field definitions when the user opens the posting review. */
 export function DraftHeaderFields({
   caseId,
   environment = "test",
   confirming = false,
+  approveFirst = false,
   busy = false,
   onConfirm,
   onCancel,
@@ -25,6 +32,7 @@ export function DraftHeaderFields({
   caseId: string;
   environment?: string;
   confirming?: boolean;
+  approveFirst?: boolean;
   busy?: boolean;
   onConfirm?: (choices: DraftFieldChoices) => void;
   onCancel?: () => void;
@@ -52,8 +60,18 @@ export function DraftHeaderFields({
       .then((value) => {
         if (!active) return;
         setPreview(value);
+        setChoices((current) =>
+          current.weightRevision === value.weightRevision
+            ? current
+            : {
+                ...current,
+                weightRevision: value.weightRevision,
+                weights: undefined,
+              },
+        );
         if (initializedCase.current !== caseId) {
           setChoices({
+            weightRevision: value.weightRevision,
             materialForm: value.materialForm.selectedValue,
             transporter: value.transporter.selectedValue,
           });
@@ -118,6 +136,7 @@ export function DraftHeaderFields({
             <PostingFieldGrid
               fields={preview.fields.filter(
                 (field) =>
+                  !["U_SAMKTW", "U_TATKTW"].includes(field.key) &&
                   ![
                     "U_TATAINV",
                     "U_TATAINVDT",
@@ -162,7 +181,86 @@ export function DraftHeaderFields({
               )}
             />
           )}
-          {preview.warnings.map((warning) => (
+          {!preview.service && (
+            <div className="space-y-2 rounded-lg border border-[#e0d8cc] bg-white p-3">
+              {(["supplier", "samrat"] as const).map((key) => {
+                const field = preview.fields.find(
+                  (f) =>
+                    f.key === (key === "supplier" ? "U_TATKTW" : "U_SAMKTW"),
+                );
+                if (!field) return null;
+                const review = preview.weightReview?.find((r) => r.key === key);
+                const selected = review?.options.find(
+                  (o) => o.value === choices.weights?.[key],
+                );
+                const value = selected?.value ?? field.value;
+                return (
+                  <div key={key}>
+                    <div className="flex flex-wrap justify-between gap-x-2">
+                      <span>{field.label.replace(" (MT)", "")}</span>
+                      <strong className="tabular-nums">
+                        {value == null
+                          ? review
+                            ? "Review required"
+                            : "Not recorded"
+                          : formatWeight(Number(value))}
+                      </strong>
+                    </div>
+                    {!review && (
+                      <div className="text-[#716354]">{field.source}</div>
+                    )}
+                    {review && (
+                      <fieldset className="mt-1 rounded bg-amber-50 p-2 text-amber-950">
+                        <legend className="font-medium">
+                          {review.options.length === 1
+                            ? "Check the original document and confirm this verified weight."
+                            : confirming
+                              ? "Weights differ. Choose the correct weight."
+                              : "Weights differ. Review before confirming."}
+                        </legend>
+                        {review.options.map((o) => (
+                          <label
+                            key={o.value}
+                            className="flex items-center gap-2 py-1"
+                          >
+                            {confirming && (
+                              <input
+                                type={
+                                  review.options.length === 1
+                                    ? "checkbox"
+                                    : "radio"
+                                }
+                                name={key + "-weight-" + caseId}
+                                disabled={busy || fetching}
+                                checked={selected?.value === o.value}
+                                onChange={() =>
+                                  setChoices((prev) => ({
+                                    ...prev,
+                                    weights: {
+                                      ...prev.weights,
+                                      [key]:
+                                        selected && review.options.length === 1
+                                          ? undefined
+                                          : o.value,
+                                    },
+                                  }))
+                                }
+                              />
+                            )}
+                            {o.source}{" "}
+                            <span className="ml-auto tabular-nums">
+                              {formatWeight(o.value)}
+                            </span>
+                          </label>
+                        ))}
+                      </fieldset>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {Array.from(new Set(preview.warnings)).map((warning) => (
             <p key={warning} className="text-[#9a5a0a]">
               {warning}
             </p>
@@ -243,7 +341,7 @@ export function DraftHeaderFields({
             ) : (
               <Send className="mr-1.5 h-3 w-3" />
             )}
-            Confirm draft
+            {approveFirst ? "Confirm approval & draft" : "Confirm draft"}
           </Button>
           <Button
             size="sm"
@@ -255,7 +353,7 @@ export function DraftHeaderFields({
             Cancel
           </Button>
           <span className="text-[#8a7f72]">
-            Creates a draft in SAP{" "}
+            {approveFirst ? "Approval is final. " : ""}Creates a draft in SAP{" "}
             {environment === "live" ? "Production" : "Test"}.
           </span>
         </div>

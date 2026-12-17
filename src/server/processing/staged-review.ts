@@ -2149,9 +2149,15 @@ export async function reviewExtractedDocumentsInStages(
             value: "Source verification needs review",
           },
         ],
-        analysis: result.audit.reason,
+        analysis:
+          /\b(?:verified|validated|confirmed)\b/i.test(result.audit.reason) &&
+          !/\b(?:not|unable|cannot|unclear|except|but|failed|missing|unverified)\b/i.test(
+            result.audit.reason,
+          )
+            ? "The document was read, but the final check is incomplete. Review the original before approval."
+            : result.audit.reason,
         fixPlan:
-          "Replace the unclear document and analyze again before approval.",
+          "Check the original page and repeat verification before approval.",
       })),
   ];
   const corrections = [

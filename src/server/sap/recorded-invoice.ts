@@ -1,4 +1,9 @@
-import type { RecordedInvoiceEvidence } from "@/lib/sap-match/types";
+import { sapAmounts } from "./invoice-money";
+import { sapInvoiceDate } from "./dates";
+import type {
+  MatchInvoice,
+  RecordedInvoiceEvidence,
+} from "@/lib/sap-match/types";
 
 const text = (value: unknown) =>
   typeof value === "string" && value.length ? value : null;
@@ -23,6 +28,8 @@ export function recordedInvoiceEvidence(
     document.CardCode !== expected.cardCode ||
     document.NumAtCard !== expected.invoiceReference ||
     document.Cancelled !== "tNO" ||
+    document.CancelStatus === "csCancellation" ||
+    document.CancelStatus === "csYes" ||
     !Array.isArray(document.DocumentLines)
   )
     return null;
@@ -35,10 +42,28 @@ export function recordedInvoiceEvidence(
   )
     return null;
 
+  const inr = document.DocCurrency === "INR";
+  const amounts = inr ? sapAmounts(document) : null;
+  // Closed alone is insufficient. A cancellation or reversal can also look paid.
+  const paid = number(document.PaidToDate);
+  const settled =
+    document.DocumentStatus === "bost_Close" &&
+    amounts &&
+    paid != null &&
+    paid > 0 &&
+    Math.round(paid * 100) === Math.round(amounts.net * 100);
+  const invoiceDate = sapInvoiceDate(document.U_TATAINVDT || document.TaxDate);
   return {
     ...expected,
+    ...(settled ? { settled: true as const } : {}),
+    ...(invoiceDate ? { invoiceDate } : {}),
+    ...(amounts?.tds
+      ? { netPayable: amounts.net, withholding: amounts.tds }
+      : {}),
     currency: text(document.DocCurrency),
-    total: number(document.DocTotal),
+    total: inr
+      ? (amounts?.gross ?? null)
+      : (number(document.DocTotalFc) ?? number(document.DocTotal)),
     docDate: text(document.DocDate)?.slice(0, 10) ?? null,
     taxTotal: number(document.VatSum),
     lines: lines.map((line: Record<string, unknown>) => ({
@@ -66,4 +91,21 @@ function baseOf(line: Record<string, unknown>) {
     docNum: null,
     lineNum: number(line.BaseLine),
   } as const;
+}
+
+export function sameInvoiceDetails(
+  invoice: MatchInvoice,
+  evidence: RecordedInvoiceEvidence,
+) {
+  return (
+    !!invoice.invoiceDate &&
+    evidence.invoiceDate === invoice.invoiceDate &&
+    invoice.invoiceNumber === evidence.invoiceReference &&
+    !!invoice.currency &&
+    evidence.currency === invoice.currency &&
+    invoice.total != null &&
+    invoice.total > 0 &&
+    evidence.total != null &&
+    Math.round(invoice.total * 100) === Math.round(evidence.total * 100)
+  );
 }

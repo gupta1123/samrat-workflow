@@ -6,6 +6,7 @@ import type {
   MatchInvoice,
 } from "@/lib/sap-match/types";
 import { formatDate, inr, qty } from "./format";
+import { tataReceipt, receiptPurchase } from "@/lib/sap-match/draft-policy";
 import { SAP_TERMS } from "@/lib/sap-match/terminology";
 import { useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
@@ -127,6 +128,14 @@ export function WhatGoesToSap({
                 <dd className="tabular-nums text-[#111827]">
                   {formatDate(plan.docDate)}
                 </dd>
+                {!saved && tataReceipt(plan) && (
+                  <>
+                    <dt className="text-[#8a7f72]">Due Date</dt>
+                    <dd className="tabular-nums text-[#111827]">
+                      {formatDate(plan.docDate)}
+                    </dd>
+                  </>
+                )}
               </dl>
             </header>
 
@@ -242,6 +251,16 @@ export function WhatGoesToSap({
                   <dt className="text-[#8a7f72]">Tax</dt>
                   <dd className="text-[#8a7f72]">Calculated by SAP</dd>
                 </div>
+                {(receiptPurchase(plan) ||
+                  (invoice?.currency === "INR" &&
+                    plan.lines.every((l) => l.baseType === 22))) &&
+                  invoice?.total != null &&
+                  !plan.freightExcluded && (
+                    <div className="flex justify-between gap-3 font-semibold">
+                      <dt>Invoice total before TDS</dt>
+                      <dd>{inr(invoice.total)}</dd>
+                    </div>
+                  )}
               </dl>
             </footer>
           </article>

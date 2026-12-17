@@ -102,6 +102,19 @@ export function invalidateSapMatchCache(caseId: string) {
   pendingDraftPreviewRequests.delete(`${caseId}:1`);
 }
 
+export async function fetchSavedSapMatch(
+  caseId: string,
+): Promise<SapMatchResponse> {
+  const response = await apiFetch(
+    `/api/cases/${encodeURIComponent(caseId)}/sap-match?preview=1`,
+    { cache: "no-store" },
+  );
+  const body = await readJson(response);
+  if (!response.ok)
+    throw new Error(errorText(body, "Could not load the SAP match."));
+  return body as unknown as SapMatchResponse;
+}
+
 export async function fetchSapMatch(
   caseId: string,
   refresh = false,
@@ -243,6 +256,7 @@ export async function createMatchedSapDraft(
   if (response.ok) invalidateSapMatchCache(caseId);
   return {
     ok: response.ok,
+    reviewRequired: body.reviewRequired === true,
     numberingSeriesRequired: body.numberingSeriesRequired === true,
     message:
       typeof body.message === "string" && body.message

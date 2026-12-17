@@ -13,7 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { PopoverClose } from "@radix-ui/react-popover";
 import {
@@ -129,6 +129,7 @@ export function DashboardSidebar({
   defaultCollapsed?: boolean;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const user = useSidebarUser();
   const displayName = user?.name ?? "Account";
@@ -141,14 +142,17 @@ export function DashboardSidebar({
       href === "/"
         ? pathname === href
         : pathname === href || pathname.startsWith(`${href}/`);
-    const warm =
-      !active && href === "/sap-inspector/open-grpos"
-        ? warmReceipts
-        : undefined;
+    const warm = !active
+      ? () => {
+          router.prefetch(href);
+          if (href === "/sap-inspector/open-grpos") warmReceipts();
+        }
+      : undefined;
     return (
       <li key={href}>
         <Link
           href={href}
+          prefetch={false}
           onMouseEnter={warm}
           onFocus={warm}
           aria-label={label}
@@ -172,6 +176,7 @@ export function DashboardSidebar({
       >
         <Link
           href="/"
+          prefetch={false}
           aria-label="Samrat Group dashboard"
           className={styles.brandLeft}
         >
@@ -279,6 +284,7 @@ export function DashboardSidebar({
               <PopoverClose asChild>
                 <Link
                   href={settingsItem.href}
+                  prefetch={false}
                   aria-current={
                     pathname.startsWith(settingsItem.href) ? "page" : undefined
                   }

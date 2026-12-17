@@ -1122,3 +1122,61 @@ test("unverified invoice rows return analysis recovery before any SAP or matchin
     assert.match(result.reason, /incomplete or unverified/);
   }
 });
+
+test("only true single-line GRPOs skip the manual item search", async () => {
+  for (const extraClosed of [false, true]) {
+    const data = tables();
+    data.sap_item_mappings = [];
+    const [doc] = await sapClient().listOpenReceiptDocumentsForVendor();
+    const line = {
+      ...doc.DocumentLines[0],
+      MeasureUnit: "MTS",
+      ItemDescription: "Binding Wire TW20",
+    };
+    const records = [
+      {
+        ...doc,
+        DocumentStatus: "bost_Open",
+        Cancelled: "tNO",
+        DocumentLines: extraClosed
+          ? [
+              line,
+              {
+                ...line,
+                LineNum: 1,
+                LineStatus: "bost_Close",
+                RemainingOpenQuantity: 0,
+              },
+            ]
+          : [line],
+      },
+    ];
+    let searches = 0;
+    const match = await computeCaseMatch({
+      db: fakeDb(data) as never,
+      caseRow: CASE,
+      client: sapClient({
+        listItemsByCodes: async () => [
+          {
+            ItemCode: "BW-TW20-091",
+            ItemName: "Binding Wire TW20",
+            InventoryItem: "tYES",
+          },
+        ],
+        findOpenReceiptDocumentsForInvoice: async () => records,
+        listOpenReceiptDocumentsForVendor: async () => records,
+        searchItems: async () => {
+          searches++;
+          return [];
+        },
+      }) as never,
+    });
+    assert.ok(match.available);
+    if (!match.available) return;
+    assert.equal(
+      match.result.lines[0].itemIdentification?.method,
+      extraClosed ? undefined : "single-receipt",
+    );
+    assert.equal(searches, extraClosed ? 1 : 0);
+  }
+});

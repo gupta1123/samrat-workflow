@@ -11,7 +11,7 @@ const token = [
   Buffer.from(
     JSON.stringify({ sub: owner, exp: expires, role: "authenticated" }),
   ).toString("base64url"),
-  "fixture-signature",
+  Buffer.from("fixture-signature").toString("base64url"),
 ].join(".");
 const user = {
   id: owner,
@@ -315,6 +315,63 @@ const server = http.createServer(async (req, res) => {
           review: cases.filter((c) => c.status === "completed").length,
           processing: cases.filter((c) => c.status === "processing").length,
           accepted: cases.filter((c) => c.status === "accepted").length,
+        });
+        return;
+      }
+      if (name === "case_mismatch_counts") {
+        const ids = Array.isArray(body.p_case_ids) ? body.p_case_ids : [];
+        const counts = new Map<string, number>();
+        for (const m of mismatches) {
+          if (ids.includes(m.case_id)) {
+            counts.set(m.case_id, (counts.get(m.case_id) ?? 0) + 1);
+          }
+        }
+        json(
+          Array.from(counts.entries()).map(([case_id, mismatch_count]) => ({
+            case_id,
+            mismatch_count,
+          })),
+        );
+        return;
+      }
+      if (name === "dashboard_analytics") {
+        const active = cases.filter((c) => !c.deleted_at);
+        const analyzed = active.filter((c) =>
+          ["completed", "accepted", "rejected"].includes(c.status),
+        );
+        const days = Math.min(90, Math.max(1, Number(body.p_days ?? 15) || 15));
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const dailyVolume = Array.from({ length: days }, (_, idx) => {
+          const d = new Date(today);
+          d.setDate(today.getDate() - (days - 1 - idx));
+          const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          const count = active.filter((c) => {
+            const cd = new Date(c.created_at);
+            return (
+              cd.getFullYear() === d.getFullYear() &&
+              cd.getMonth() === d.getMonth() &&
+              cd.getDate() === d.getDate()
+            );
+          }).length;
+          return { day: key, count };
+        });
+        json({
+          total: active.length,
+          review: active.filter((c) => c.status === "completed").length,
+          processing: active.filter((c) => c.status === "processing").length,
+          accepted: active.filter((c) => c.status === "accepted").length,
+          documents: active.reduce((s, c) => s + (c.document_count || 0), 0),
+          issues: mismatches.filter((m) =>
+            active.some((c) => c.id === m.case_id),
+          ).length,
+          averageRisk: analyzed.length
+            ? Math.round(
+                analyzed.reduce((s, c) => s + (c.risk_score || 0), 0) /
+                  analyzed.length,
+              )
+            : 0,
+          dailyVolume,
         });
         return;
       }

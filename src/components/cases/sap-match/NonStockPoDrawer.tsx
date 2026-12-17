@@ -473,6 +473,11 @@ export function NonStockPoDrawer({
                   candidate.itemName ||
                   "Not recorded"}
               </span>
+              {candidate.descriptionMatch && (
+                <span className="block text-xs font-semibold text-emerald-800">
+                  Similar description · check balance
+                </span>
+              )}
               {candidate.poEvidence?.lineRemarks ? (
                 <span className="whitespace-pre-wrap break-words text-[11px]">
                   Free text: {candidate.poEvidence.lineRemarks}

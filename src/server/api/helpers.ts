@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createSupabaseAdminClient } from "../supabase/admin";
 import { requireRequestUser } from "./request-auth";
 import { caseDisplayIdentity } from "@/lib/case-display-identity";
+import { timeSpan, withServerTiming } from "../server-timing";
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -43,35 +44,39 @@ export async function withUser(
     userId: string,
   ) => Promise<unknown>,
 ) {
-  try {
-    const user = await requireRequestUser(request);
-    if (!user)
-      throw new ApiError("Your session has expired. Sign in again.", 401);
-    const result = await fn(createSupabaseAdminClient(), user.id);
-    if (result instanceof Response) return result;
-    return NextResponse.json(result, {
-      headers: { "Cache-Control": "private, no-store" },
-    });
-  } catch (error) {
-    if (error instanceof ApiError)
-      return NextResponse.json(
-        { error: error.message, ...error.extra },
-        { status: error.status },
+  return withServerTiming(async () => {
+    try {
+      const user = await timeSpan("auth", () => requireRequestUser(request));
+      if (!user)
+        throw new ApiError("Your session has expired. Sign in again.", 401);
+      const result = await timeSpan("handler", () =>
+        fn(createSupabaseAdminClient(), user.id),
       );
-    console.error(
-      "API request failed",
-      error instanceof Error
-        ? error.message
-        : (error as { code?: string })?.code,
-    );
-    return NextResponse.json(
-      {
-        error:
-          "The request could not be completed. Check your Supabase setup or retry.",
-      },
-      { status: 500 },
-    );
-  }
+      if (result instanceof Response) return result;
+      return NextResponse.json(result, {
+        headers: { "Cache-Control": "private, no-store" },
+      });
+    } catch (error) {
+      if (error instanceof ApiError)
+        return NextResponse.json(
+          { error: error.message, ...error.extra },
+          { status: error.status },
+        );
+      console.error(
+        "API request failed",
+        error instanceof Error
+          ? error.message
+          : (error as { code?: string })?.code,
+      );
+      return NextResponse.json(
+        {
+          error:
+            "The request could not be completed. Check your Supabase setup or retry.",
+        },
+        { status: 500 },
+      );
+    }
+  });
 }
 export function mapCase(row: {
   id: string;
@@ -125,14 +130,50 @@ export async function ownedCase(
   caseId: string,
   includeDeleted = false,
 ) {
-  const { data, error } = await db
-    .from("packet_cases")
-    .select("*")
-    .eq("id", uuid(caseId))
-    .eq("owner_user_id", userId)
-    .maybeSingle();
+  const { data, error } = await timeSpan("db_case", async () =>
+    db
+      .from("packet_cases")
+      .select("*")
+      .eq("id", uuid(caseId))
+      .eq("owner_user_id", userId)
+      .maybeSingle(),
+  );
   dbCheck(error);
   if (!data || (!includeDeleted && data.deleted_at))
     throw new ApiError("Case not found.", 404);
   return data;
+}
+
+/**
+ * Lean ownership check that avoids transferring the full `processing_meta`
+ * JSONB blob on routes that only need status/timestamps/SAP origin.
+ */
+export async function ownedCaseMeta(
+  db: ReturnType<typeof createSupabaseAdminClient>,
+  userId: string,
+  caseId: string,
+  includeDeleted = false,
+) {
+  const { data, error } = await timeSpan("db_case_meta", async () =>
+    db
+      .from("packet_cases")
+      .select(
+        "id, status, created_at, deleted_at, sapOriginCreatedAt:processing_meta->sapOriginCreatedAt",
+      )
+      .eq("id", uuid(caseId))
+      .eq("owner_user_id", userId)
+      .maybeSingle(),
+  );
+  dbCheck(error);
+  if (!data || (!includeDeleted && data.deleted_at))
+    throw new ApiError("Case not found.", 404);
+  return {
+    id: data.id as string,
+    status: data.status as string,
+    created_at: data.created_at as string,
+    deleted_at: (data.deleted_at as string | null) ?? null,
+    processing_meta: data.sapOriginCreatedAt
+      ? { sapOriginCreatedAt: data.sapOriginCreatedAt }
+      : {},
+  };
 }

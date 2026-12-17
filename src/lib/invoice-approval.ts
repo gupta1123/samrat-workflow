@@ -177,3 +177,23 @@ export function consolidateInvoiceNumberIssues(
     ...requiredIssues,
   ];
 }
+
+// Keep the document reading visible during deferred review. It must never
+// become the approved reference used for booking or cross-case lookups.
+export function invoiceReviewLabel(detail: SavedCaseDetail) {
+  if (detail.case.invoiceNumber?.trim()) return detail.case.invoiceNumber;
+  const primary = getPrimaryInvoiceDocuments(
+    detail.documents.map((doc) => ({
+      id: doc.clientDocumentId || doc.id,
+      documentType: doc.documentType,
+      invoiceNumber: doc.extractedFields.invoiceNumber,
+    })),
+    detail.case.processingMeta?.verificationGroups,
+    detail.case.processingMeta?.invoiceAssemblies,
+  );
+  const numbers = new Set(
+    primary.map((d) => String(d.invoiceNumber ?? "").trim()),
+  );
+  const candidate = [...numbers][0];
+  return numbers.size === 1 && candidate ? candidate + " (unverified)" : null;
+}

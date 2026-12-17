@@ -516,6 +516,7 @@ export async function createMatchedDraft(
   let payload: Record<string, unknown> = {
     ...params.payload,
     DocDate: postingDate,
+    ...(params.payload.DocDueDate ? { DocDueDate: postingDate } : {}),
   };
   let series: number | null =
     typeof payload.Series === "number" ? payload.Series : null;

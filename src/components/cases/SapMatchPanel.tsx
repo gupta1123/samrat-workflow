@@ -1,4 +1,7 @@
 "use client";
+import { createPortal } from "react-dom";
+import { updateCaseDecision } from "@/lib/case-persistence";
+import type { QuickReviewControls } from "./CaseQuickView";
 
 import {
   useCallback,
@@ -24,6 +27,8 @@ import { Button } from "@/components/ui/button";
 import {
   createMatchedSapDraft,
   fetchSapMatch,
+  fetchSavedSapMatch,
+  invalidateSapMatchCache,
   postSapMatchAction,
   type SapMatchAction,
   type SapMatchAvailable,
@@ -134,6 +139,7 @@ function StatusPill({
 }
 
 export function SapMatchPanel({
+  quick,
   caseId,
   variant = "full",
   approvalBlockedReason = null,
@@ -143,6 +149,7 @@ export function SapMatchPanel({
   onReviewKindChange,
 }: {
   caseId: string;
+  quick?: QuickReviewControls & { footer: HTMLDivElement | null };
   variant?: "full" | "sidebar";
   /** Shown beside Approve when the page already knows approval is not possible yet. */
   approvalBlockedReason?: string | null;
@@ -178,13 +185,25 @@ export function SapMatchPanel({
   const matchFinished = useRef(onMatchFinished);
   matchFinished.current = onMatchFinished;
 
+  const preview = !!quick;
+  const [localDecision, setLocalDecision] = useState<
+    "accepted" | "rejected" | null
+  >(null);
+  const [draftSaved, setDraftSaved] = useState(false);
+  const setDrawerBusy = quick?.setBusy;
+  useEffect(() => {
+    setDrawerBusy?.(busy || creating);
+  }, [busy, creating, setDrawerBusy]);
   const load = useCallback(
     async (quiet = false, refresh = false) => {
       const version = ++requestVersion.current;
       if (!quiet) setLoading(true);
       setLoadError(null);
       try {
-        const response = await fetchSapMatch(caseId, refresh);
+        const response =
+          preview && !refresh
+            ? await fetchSavedSapMatch(caseId)
+            : await fetchSapMatch(caseId, refresh);
         if (activeCase.current !== caseId || version !== requestVersion.current)
           return null;
         setData((previous) => retainSapMatchDuringUpdate(previous, response));
@@ -228,7 +247,7 @@ export function SapMatchPanel({
           setLoading(false);
       }
     },
-    [caseId],
+    [caseId, preview],
   );
 
   useEffect(() => {
@@ -274,6 +293,8 @@ export function SapMatchPanel({
   async function act(action: SapMatchAction) {
     if (actionInFlight.current || (needsSapMatchPolling(data) && !loadError))
       return;
+    quick?.changed();
+    if (quick) setConfirmingDraft(false);
     actionInFlight.current = true;
     requestVersion.current++;
     setBusy(true);
@@ -325,20 +346,44 @@ export function SapMatchPanel({
     });
   }
 
-  async function createDraft(choices: DraftFieldChoices) {
+  async function createDraft(choices: DraftFieldChoices, approveFirst = false) {
     if (busy || creating || validationRequired || needsSapMatchPolling(data))
       return;
     setCreating(true);
     setDraftMessage(null);
     try {
+      if (approveFirst) {
+        try {
+          await updateCaseDecision(caseId, "accepted");
+          setLocalDecision("accepted");
+          quick?.changed();
+          invalidateSapMatchCache(caseId);
+          void onCaseDecided?.();
+        } catch (error) {
+          setDraftMessage({
+            failed: true,
+            text:
+              error instanceof Error
+                ? error.message
+                : "Couldn’t confirm approval. No draft was requested.",
+          });
+          setConfirmingDraft(false);
+          await load(true);
+          return;
+        }
+      }
       const result = await createMatchedSapDraft(caseId, choices);
       if (activeCase.current !== caseId) return;
       setDraftMessage({
         text: result.message,
-        failed: !result.ok,
+        failed: !result.ok || result.reviewRequired,
         numberingSeriesRequired: result.numberingSeriesRequired,
       });
       setConfirmingDraft(!result.ok);
+      if (result.ok && quick) {
+        setDraftSaved(true);
+        if (!result.reviewRequired) quick.completed("SAP draft saved");
+      }
       await load(true);
     } catch (error) {
       if (activeCase.current !== caseId) return;
@@ -517,11 +562,106 @@ export function SapMatchPanel({
     );
   }
 
+  const decision = localDecision ?? data.caseStatus;
+  const pending = decision === "completed";
+  const canDraft =
+    data.available &&
+    data.result.status === "ready" &&
+    !!data.result.payload &&
+    !validationRequired &&
+    !polling &&
+    !loadError &&
+    !draftSaved &&
+    (pending
+      ? !approvalBlockedReason
+      : decision === "accepted" &&
+        (data.postable ||
+          (localDecision === "accepted" && data.caseStatus === "completed")));
+  const footer =
+    quick?.footer &&
+    ["completed", "accepted", "rejected"].includes(decision) &&
+    !ap &&
+    !(data.available && data.result.existingInvoice?.kind === "invoice")
+      ? createPortal(
+          <div className="space-y-2 text-xs">
+            {draftMessage && (
+              <p
+                role="status"
+                className={
+                  draftMessage.failed ? "text-red-800" : "text-green-800"
+                }
+              >
+                {decision === "accepted" && draftMessage.failed
+                  ? "Case approved. "
+                  : ""}
+                {sapMessage(draftMessage.text)}
+              </p>
+            )}
+            {confirmingDraft && canDraft ? (
+              <DraftHeaderFields
+                caseId={caseId}
+                confirming
+                approveFirst={pending}
+                environment={data.sapEnv}
+                numberingSeriesRetry={draftMessage?.numberingSeriesRequired}
+                busy={creating || busy}
+                onCancel={() => setConfirmingDraft(false)}
+                onConfirm={(choices) => void createDraft(choices, pending)}
+              />
+            ) : (
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                {pending ? (
+                  <CaseDecisionActions
+                    caseId={caseId}
+                    blockedReason={approvalBlockedReason}
+                    disabled={busy || creating || polling}
+                    onSaving={quick.setBusy}
+                    onDecided={async (value) => {
+                      setLocalDecision(value);
+                      invalidateSapMatchCache(caseId);
+                      quick.completed(
+                        value === "accepted"
+                          ? "Case approved"
+                          : "Case rejected",
+                      );
+                      await Promise.all([load(true), onCaseDecided?.()]);
+                    }}
+                  />
+                ) : (
+                  <span>
+                    {decision === "accepted" ? "Approved" : "Rejected"}
+                  </span>
+                )}
+                {canDraft ? (
+                  <Button
+                    size="sm"
+                    disabled={busy || creating}
+                    onClick={() => setConfirmingDraft(true)}
+                  >
+                    {pending ? "Approve & create draft" : "Create SAP draft"}
+                  </Button>
+                ) : null}
+              </div>
+            )}
+          </div>,
+          quick.footer,
+        )
+      : null;
+
+  if (preview && data.caseStatus === "processing")
+    return (
+      <p role="status" className="p-4 text-sm">
+        Analysis is in progress. Reopen the case after it finishes.
+      </p>
+    );
   if (!data.available) {
     const needsReanalysis = needsInvoiceVerification(data);
-    const message = needsReanalysis
-      ? "We couldn’t finish verifying some invoice details. Reanalyse the invoice to continue matching with SAP."
-      : (data.reason ?? "No SAP match is available for this case.");
+    const message =
+      preview && data.reason?.startsWith("No saved match yet")
+        ? "No saved match yet. Select Try again to check SAP."
+        : needsReanalysis
+          ? "We couldn’t finish verifying some invoice details. Reanalyse the invoice to continue matching with SAP."
+          : (data.reason ?? "No SAP match is available for this case.");
     const title = needsReanalysis
       ? "Invoice needs another check"
       : "No SAP match";
@@ -537,6 +677,19 @@ export function SapMatchPanel({
             setActionError(null);
             try {
               await retryInvoiceVerification(caseId);
+              if (quick) {
+                quick.changed();
+                setBusy(false);
+                invalidateSapMatchCache(caseId);
+                setData({
+                  ...data,
+                  caseStatus: "processing",
+                  recoveryAction: undefined,
+                  reason:
+                    "Reanalysis started. Reopen the case after it finishes.",
+                });
+                return;
+              }
               window.location.assign(`/cases/${caseId}`);
             } catch (error) {
               setActionError(getFriendlyAnalysisStartError(error));
@@ -582,6 +735,7 @@ export function SapMatchPanel({
     }
     return (
       <div className="space-y-3 px-4 py-6">
+        {footer}
         {ap ? (
           <FinalPostSection
             status={ap.status as "prepared" | "posted"}
@@ -626,9 +780,11 @@ export function SapMatchPanel({
 
   return (
     <MatchUpdateContext.Provider value={pendingUpdate}>
+      {footer}
       <Matched
         caseId={caseId}
         variant={variant}
+        hideActions={preview}
         data={data}
         ap={ap}
         approvalBlockedReason={approvalBlockedReason}
@@ -693,6 +849,7 @@ export function SapMatchPanel({
 }
 
 function Matched({
+  hideActions = false,
   caseId,
   variant,
   data,
@@ -721,6 +878,7 @@ function Matched({
 }: {
   caseId: string;
   variant: "full" | "sidebar";
+  hideActions?: boolean;
   data: SapMatchAvailable;
   ap: { status: string; sap_docnum: string | null } | undefined;
   busy: boolean;
@@ -805,7 +963,9 @@ function Matched({
             label={
               result.status === "closed"
                 ? "Closed as duplicate"
-                : "Already recorded"
+                : result.existingInvoice.comparison === "possible"
+                  ? "Possible duplicate"
+                  : "Already recorded"
             }
           />
           <div className="text-[11px] leading-4 text-[#3d3530]">
@@ -914,69 +1074,70 @@ function Matched({
   const vendorLabel = data.vendor
     ? `${data.vendor.cardName} (${data.vendor.cardCode})`
     : (invoice.vendorName ?? "vendor");
-  const draftActions = !ap ? (
-    <div className="space-y-2">
-      {draftMessage ? (
-        <div
-          className={`rounded-lg border px-3 py-2 text-[11px] ${draftMessage.failed ? "border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]" : "border-[#c3dfcb] bg-[#ebf5ee] text-[#1b4332]"}`}
-        >
-          {sapMessage(draftMessage.text)}
-        </div>
-      ) : null}
-      {!data.postable ? (
-        data.caseStatus === "completed" ? (
-          <CaseDecisionActions
-            caseId={caseId}
-            blockedReason={approvalBlockedReason}
-            disabled={busy || creating}
-            onDecided={onCaseDecided ?? (() => {})}
-          />
-        ) : data.caseStatus === "rejected" ? (
-          <p className="text-[11px] text-[#8a7f72]">
-            This case was rejected, so no A/P Invoice Draft can be created.
-          </p>
-        ) : (
-          <p className="text-[11px] text-[#8a7f72]">
-            Approve this case before creating an A/P Invoice Draft.{" "}
-            <Link
-              href={`/cases/${caseId}`}
-              className="font-medium text-[#6b4a33] underline"
-            >
-              Go to approval
-            </Link>
-          </p>
-        )
-      ) : result.status === "ready" ? (
-        confirmingDraft ? (
-          <DraftHeaderFields
-            caseId={caseId}
-            confirming
-            environment={data.sapEnv}
-            numberingSeriesRetry={draftMessage?.numberingSeriesRequired}
-            busy={creating || busy || validationRequired}
-            onConfirm={onCreateDraft}
-            onCancel={() => onConfirmDraft(false)}
-          />
-        ) : (
-          <Button
-            size="sm"
-            className="rounded-lg bg-[#2b1a10] text-[11px] font-medium text-white shadow-sm hover:bg-[#3b271a]"
-            disabled={!canCreate || busy}
-            onClick={() => onConfirmDraft(true)}
+  const draftActions =
+    !ap && !hideActions ? (
+      <div className="space-y-2">
+        {draftMessage ? (
+          <div
+            className={`rounded-lg border px-3 py-2 text-[11px] ${draftMessage.failed ? "border-[#fecaca] bg-[#fef2f2] text-[#b91c1c]" : "border-[#c3dfcb] bg-[#ebf5ee] text-[#1b4332]"}`}
           >
-            <Send className="mr-1.5 h-3 w-3" />
-            Create A/P Invoice Draft in SAP{" "}
-            {data.sapEnv === "live" ? "Production" : "Test"}
-          </Button>
-        )
-      ) : (
-        <p className="text-[11px] text-[#8a7f72]">
-          The draft can be created once every item above is settled. It is
-          checked against SAP again at that moment.
-        </p>
-      )}
-    </div>
-  ) : null;
+            {sapMessage(draftMessage.text)}
+          </div>
+        ) : null}
+        {!data.postable ? (
+          data.caseStatus === "completed" ? (
+            <CaseDecisionActions
+              caseId={caseId}
+              blockedReason={approvalBlockedReason}
+              disabled={busy || creating}
+              onDecided={onCaseDecided ?? (() => {})}
+            />
+          ) : data.caseStatus === "rejected" ? (
+            <p className="text-[11px] text-[#8a7f72]">
+              This case was rejected, so no A/P Invoice Draft can be created.
+            </p>
+          ) : (
+            <p className="text-[11px] text-[#8a7f72]">
+              Approve this case before creating an A/P Invoice Draft.{" "}
+              <Link
+                href={`/cases/${caseId}`}
+                className="font-medium text-[#6b4a33] underline"
+              >
+                Go to approval
+              </Link>
+            </p>
+          )
+        ) : result.status === "ready" ? (
+          confirmingDraft ? (
+            <DraftHeaderFields
+              caseId={caseId}
+              confirming
+              environment={data.sapEnv}
+              numberingSeriesRetry={draftMessage?.numberingSeriesRequired}
+              busy={creating || busy || validationRequired}
+              onConfirm={onCreateDraft}
+              onCancel={() => onConfirmDraft(false)}
+            />
+          ) : (
+            <Button
+              size="sm"
+              className="rounded-lg bg-[#2b1a10] text-[11px] font-medium text-white shadow-sm hover:bg-[#3b271a]"
+              disabled={!canCreate || busy}
+              onClick={() => onConfirmDraft(true)}
+            >
+              <Send className="mr-1.5 h-3 w-3" />
+              Create A/P Invoice Draft in SAP{" "}
+              {data.sapEnv === "live" ? "Production" : "Test"}
+            </Button>
+          )
+        ) : (
+          <p className="text-[11px] text-[#8a7f72]">
+            The draft can be created once every item above is settled. It is
+            checked against SAP again at that moment.
+          </p>
+        )}
+      </div>
+    ) : null;
 
   return (
     <div className="space-y-4 px-4 py-3">
@@ -1146,7 +1307,7 @@ function Matched({
       ))}
 
       <WhatGoesToSap
-        caseId={caseId}
+        caseId={hideActions && !locked ? undefined : caseId}
         invoice={invoice}
         result={result}
         lines={result.lines}

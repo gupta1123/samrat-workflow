@@ -910,6 +910,18 @@ test("receipt summaries use saved results only in the active SAP environment", a
     amount: 123.45,
     currency: "INR",
   });
+  const price = { id: "rate-0", lineIndex: 0, sev: "confirm" };
+  Object.assign(job, {
+    method: "3-way",
+    matchStatus: "review",
+    firstIssue: "rate-0",
+    issues: [price],
+  });
+  assert.equal((await read())?.state, "ready");
+  Object.assign(job, {
+    issues: [price, { id: "qty-0", lineIndex: 0, sev: "ack" }],
+  });
+  assert.equal((await read())?.state, "review");
   job.env = "live";
   assert.equal(await read(), undefined);
   assert.equal(state.sapWrites.length, 0);

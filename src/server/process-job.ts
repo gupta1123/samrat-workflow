@@ -1,3 +1,4 @@
+import { weightEquation } from "@/lib/weight-calculation";
 import { sapCaseOrigin } from "./sap/config";
 import {
   discardCaseSapReadAhead,
@@ -145,12 +146,19 @@ function filterIssues(issues: Mismatch[], docs: CaseDoc[]) {
 
 function issueEvidenceKeys(issue: Mismatch) {
   return new Set(
-    (issue.values ?? []).map(
-      (entry) =>
-        `${entry.docId}:${String(entry.value ?? "")
-          .toLocaleLowerCase("en-IN")
-          .replace(/[^a-z0-9]/g, "")}`,
-    ),
+    (issue.values ?? []).map((entry) => {
+      if (
+        issue.field === "weightCalculation" &&
+        entry.docId &&
+        issue.values?.length === 1
+      ) {
+        const equation = weightEquation(String(entry.value));
+        if (equation) return entry.docId + ":weight:" + equation;
+      }
+      return `${entry.docId}:${String(entry.value ?? "")
+        .toLocaleLowerCase("en-IN")
+        .replace(/[^a-z0-9]/g, "")}`;
+    }),
   );
 }
 
@@ -173,6 +181,14 @@ function mergeUniqueIssues(...groups: Mismatch[][]) {
     const duplicate = merged.some((candidate) => {
       if (candidate.field !== issue.field) return false;
       const candidateEvidence = issueEvidenceKeys(candidate);
+      if (issue.field === "weightCalculation") {
+        // Never collapse distinct equations just because they share a page.
+        return (
+          evidence.size > 0 &&
+          evidence.size === candidateEvidence.size &&
+          [...evidence].every((key) => candidateEvidence.has(key))
+        );
+      }
       if ([...evidence].some((key) => candidateEvidence.has(key))) return true;
 
       if (

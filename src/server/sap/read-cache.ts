@@ -1,4 +1,5 @@
 import type { createSupabaseAdminClient } from "@/server/supabase/admin";
+import { recordTiming } from "@/server/server-timing";
 import type { SapEnvironment } from "./config";
 
 type Db = ReturnType<typeof createSupabaseAdminClient>;
@@ -70,10 +71,12 @@ export async function readSapCache<T>(
   },
 ): Promise<{ payload: T; fetchedAt: string; stale?: true } | null> {
   if (!sapReadCacheEnabled()) return null;
+  const startedAt = performance.now();
   const now = params.now ?? Date.now();
   const compositeKey = fullKey(params.environment, params.company, params.key);
   const memoryHit = readL1<T>(compositeKey, now);
   if (memoryHit) {
+    recordTiming("sap_cache", performance.now() - startedAt, "L1");
     return { payload: memoryHit.payload, fetchedAt: memoryHit.fetchedAt };
   }
 
@@ -85,13 +88,22 @@ export async function readSapCache<T>(
       .eq("sap_env", params.environment)
       .eq("company", params.company)
       .maybeSingle();
-    if (result.error || !result.data) return null;
+    if (result.error || !result.data) {
+      recordTiming("sap_cache", performance.now() - startedAt, "miss");
+      return null;
+    }
     const expiresAtMs = Date.parse(String(result.data.expires_at ?? ""));
-    if (!Number.isFinite(expiresAtMs)) return null;
+    if (!Number.isFinite(expiresAtMs)) {
+      recordTiming("sap_cache", performance.now() - startedAt, "miss");
+      return null;
+    }
     if (expiresAtMs <= now) {
-      if (!params.staleForMs || now - expiresAtMs >= params.staleForMs)
+      if (!params.staleForMs || now - expiresAtMs >= params.staleForMs) {
+        recordTiming("sap_cache", performance.now() - startedAt, "expired");
         return null;
+      }
       // Never promote an expired value to the normal in-memory cache.
+      recordTiming("sap_cache", performance.now() - startedAt, "L2-stale");
       return {
         payload: result.data.payload as T,
         fetchedAt: result.data.fetched_at,
@@ -103,8 +115,10 @@ export async function readSapCache<T>(
     );
     const payload = result.data.payload as T;
     writeL1(compositeKey, { payload, fetchedAt, expiresAtMs });
+    recordTiming("sap_cache", performance.now() - startedAt, "L2");
     return { payload, fetchedAt };
   } catch {
+    recordTiming("sap_cache", performance.now() - startedAt, "error");
     return null;
   }
 }

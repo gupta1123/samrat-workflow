@@ -26,8 +26,10 @@ export async function refreshEWayBillValidityIssues(
     getAnalysisIntegrityApprovalBlockReason(row.processing_meta)
   )
     return false;
-  let ewayRows = prefetchedDocuments?.filter(
-    (doc) => doc.document_type === "E-Way Bill",
+  let ewayRows = prefetchedDocuments?.filter((doc) =>
+    ["E-Way Bill", "Lorry Receipt", "Delivery Note", "Receipt"].includes(
+      doc.document_type,
+    ),
   );
   if (!ewayRows) {
     const documents = await db
@@ -36,14 +38,19 @@ export async function refreshEWayBillValidityIssues(
         "client_document_id, document_type, title, page_count, extracted_fields, source_file_name, markdown",
       )
       .eq("case_id", row.id)
-      .eq("document_type", "E-Way Bill");
+      .in("document_type", [
+        "E-Way Bill",
+        "Lorry Receipt",
+        "Delivery Note",
+        "Receipt",
+      ]);
     dbCheck(documents.error);
     ewayRows = documents.data ?? [];
   }
   if (!ewayRows.length) return false;
   const docs: CaseDoc[] = ewayRows.map((doc) => ({
     id: doc.client_document_id || "",
-    type: "E-Way Bill",
+    type: doc.document_type as CaseDoc["type"],
     title: doc.title,
     pages: doc.page_count,
     fields: stripStoredLineItems(

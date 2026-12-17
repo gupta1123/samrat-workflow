@@ -1,9 +1,11 @@
 "use client";
 import { AppShell } from "@/components/dashboard/AppShell";
+import { invalidateRuntimeFieldSettingsCache } from "@/components/settings/RuntimeFieldSettingsBootstrap";
 import { SapMatchingSettings } from "@/components/settings/SapMatchingSettings";
 import { apiFetch } from "@/lib/api-client";
 import {
   fetchComparisonGroups,
+  invalidateComparisonGroupsCache,
   type ComparisonFieldGroup,
 } from "@/lib/comparison-groups";
 import {
@@ -35,7 +37,7 @@ export default function SettingsPage() {
     try {
       const [response, comparison] = await Promise.all([
         apiFetch("/api/settings/field"),
-        fetchComparisonGroups(),
+        fetchComparisonGroups({ force: true }),
       ]);
       if (!response.ok)
         throw new Error(
@@ -83,6 +85,8 @@ export default function SettingsPage() {
           "Settings could not be saved. Your changes are still here; please retry.",
         );
 
+      invalidateRuntimeFieldSettingsCache();
+      invalidateComparisonGroupsCache();
       setDirty(false);
       setMessage(
         "Review settings saved. They apply to the next analysis; existing results are unchanged.",

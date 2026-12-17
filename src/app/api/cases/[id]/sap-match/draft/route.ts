@@ -1,3 +1,14 @@
+import {
+  selectedWeights,
+  type ReceiptWeights,
+} from "@/server/sap/kata-weights";
+import { draftAttachmentEntry } from "@/server/sap/draft-attachments";
+import {
+  receiptInvoiceFields,
+  poInvoiceFields,
+  poTotalApplies,
+  draftReview,
+} from "@/server/sap/receipt-invoice";
 import { submitProductionDraft } from "@/server/sap/draft-submission";
 import {
   isSapMatchForEnvironment,
@@ -28,7 +39,12 @@ import { indianFinancialYear } from "@/server/sap/numbering-series";
 import { invoiceCurrencyMatchesSap } from "@/server/sap/currency";
 import { fetchSapOpenGRPOs, fetchSapOpenPOs } from "@/server/sap/client";
 import { openDocumentDraftFields } from "@/server/sap/open-document-draft-fields";
-import { authoritativeOutlierDocumentIds } from "@/server/sap/match-data";
+import { singleReceiptItem } from "@/lib/sap-match/single-receipt";
+import { mapPoLines, mapReceiptLines } from "@/server/sap/match-mapping";
+import {
+  authoritativeOutlierDocumentIds,
+  sapFieldConfig,
+} from "@/server/sap/match-data";
 import {
   buildDraftHeaderFields,
   DRAFT_FIELD_NAMES,
@@ -63,6 +79,7 @@ async function loadHeader(
     NonNullable<Awaited<ReturnType<typeof readSapMatchJob>>>["result"],
     { available: true }
   >,
+  receiptWeights: ReceiptWeights | undefined,
   choices: DraftFieldChoices = {},
 ) {
   const [documents, mismatches, metadata] = await Promise.all([
@@ -88,6 +105,7 @@ async function loadHeader(
         (doc) => !excluded.has(doc.client_document_id),
       ),
       metadata,
+      receiptWeights,
       choices,
       service: match.result.method === "2-way",
     });
@@ -163,10 +181,38 @@ export async function GET(request: Request, context: Context) {
 
     let metadata = cachedUdfs?.payload ?? null;
     let seriesOptions = cachedSeries?.payload ?? null;
-    const needsSapCall = !metadata || (wantSeries && !seriesOptions);
+    const plan = match.result.payload!;
+    const selected = match.result.baseDocuments.filter(
+      (b) => b.kind === "GRPO",
+    );
+    let receipts = match.context?.receipts ?? [];
+    const missing = selected.filter(
+      (b) => !receipts.some((r) => r.docEntry === b.docEntry && r.kata),
+    );
+    const needsSapCall =
+      missing.length > 0 || !metadata || (wantSeries && !seriesOptions);
 
     if (needsSapCall) {
       await withSapServiceLayer(async (client) => {
+        // Older matches have no receipt weight snapshot. Read only the selected GRPOs.
+        for (const base of missing) {
+          const doc = (await client.getGrpo(
+            base.docEntry,
+          )) as unknown as SapMatchDocument;
+          if (
+            doc.DocEntry !== base.docEntry ||
+            doc.CardCode !== plan.cardCode ||
+            doc.Cancelled !== "tNO"
+          )
+            throw new ApiError(
+              "The selected receipt changed. Refresh the match.",
+              409,
+            );
+          receipts = [
+            ...receipts.filter((r) => r.docEntry !== base.docEntry),
+            ...mapReceiptLines([doc], [], sapFieldConfig()),
+          ];
+        }
         if (!metadata) {
           metadata = await client.getUserFieldsByNames(
             "OPCH",
@@ -219,6 +265,7 @@ export async function GET(request: Request, context: Context) {
         ),
         metadata: metadata ?? [],
         choices: {},
+        receiptWeights: selectedWeights(plan, receipts),
         service: match.result.method === "2-way",
       }).preview;
     } catch (error) {
@@ -273,6 +320,20 @@ export async function POST(request: Request, context: Context) {
     )
       throw new ApiError("Choose a numbering series from SAP.", 400);
     const choices: DraftFieldChoices = {
+      weightRevision:
+        typeof body?.weightRevision === "string"
+          ? body.weightRevision
+          : undefined,
+      weights: {
+        supplier:
+          typeof body?.weights?.supplier === "number"
+            ? body.weights.supplier
+            : undefined,
+        samrat:
+          typeof body?.weights?.samrat === "number"
+            ? body.weights.samrat
+            : undefined,
+      },
       materialForm:
         typeof body?.materialForm === "string"
           ? body.materialForm.trim()
@@ -342,18 +403,6 @@ export async function POST(request: Request, context: Context) {
             409,
           );
         }
-        const header = await loadHeader(db, client, id, match, choices);
-        if (
-          !draftSelectionsComplete(header.preview, {
-            materialForm: header.preview.materialForm.selectedValue,
-            transporter: header.preview.transporter.selectedValue,
-          })
-        ) {
-          throw new ApiError(
-            "Select Material Form and Transporter from the SAP choices before creating a draft.",
-            409,
-          );
-        }
         if (
           match.result.method !== "2-way" &&
           match.invoice.lines.some((line) => line.rate === null)
@@ -366,10 +415,23 @@ export async function POST(request: Request, context: Context) {
 
         // The background result may be a few seconds old. Duplicate status and
         // every selected base document are re-read immediately before the write.
+        let cancelled: number[] = [];
         const posted = await client.findInvoiceByReference(
           plan.cardCode,
           plan.numAtCard,
+          (numbers) => {
+            cancelled = numbers;
+          },
         );
+        if (
+          cancelled.join(",") !==
+          (match.context?.cancelledInvoices ?? []).join(",")
+        ) {
+          throw new ApiError(
+            "The cancellation history changed in SAP. Refresh the match and check the invoice again.",
+            409,
+          );
+        }
         if (posted) {
           throw new ApiError(
             `This vendor invoice is already in SAP as A/P invoice ${posted.DocNum ?? posted.DocEntry ?? "?"}.`,
@@ -410,10 +472,119 @@ export async function POST(request: Request, context: Context) {
               409,
             );
           }
+          if (base.kind === "PO" && match.context) {
+            const freshLines = mapPoLines([document]);
+            for (const planned of plan.lines.filter(
+              (l) => l.baseType === 22 && l.baseEntry === base.docEntry,
+            )) {
+              const prior = match.context.poLines.find(
+                (l) =>
+                  l.docEntry === base.docEntry &&
+                  l.lineNum === planned.baseLine,
+              );
+              const fresh = freshLines.find(
+                (l) => l.lineNum === planned.baseLine,
+              );
+              if (
+                !prior ||
+                !fresh ||
+                (
+                  [
+                    "taxCode",
+                    "lineRemarks",
+                    "headerRemarks",
+                    "description",
+                    "accountCode",
+                  ] as const
+                ).some(
+                  (k) => k in prior && (prior[k] ?? "") !== (fresh[k] ?? ""),
+                )
+              ) {
+                throw new ApiError(
+                  "The purchase order details changed in SAP. Refresh the match before creating a draft.",
+                  409,
+                );
+              }
+            }
+          }
           bases.set(
             `${base.kind === "GRPO" ? 20 : 22}:${base.docEntry}`,
             document,
           );
+        }
+
+        const liveReceipts = mapReceiptLines(
+          [...bases]
+            .filter(([key]) => key.startsWith("20:"))
+            .map(([, doc]) => doc),
+          [],
+          sapFieldConfig(),
+        );
+        const header = await loadHeader(
+          db,
+          client,
+          id,
+          match,
+          selectedWeights(plan, liveReceipts),
+          choices,
+        );
+        if (
+          header.preview.weightRevision &&
+          choices.weightRevision !== header.preview.weightRevision
+        )
+          throw new ApiError(
+            "The weight details have changed. Refresh the SAP match and review the weights again.",
+            409,
+          );
+        if (
+          !draftSelectionsComplete(header.preview, {
+            ...choices,
+            materialForm: header.preview.materialForm.selectedValue,
+            transporter: header.preview.transporter.selectedValue,
+          })
+        )
+          throw new ApiError(
+            "Review the weight choices, Material Form and Transporter before creating a draft.",
+            409,
+          );
+        // Reuse the live base read to check the evidence behind a case-only link.
+        if (
+          match.result.lines.some(
+            (line) => line.itemIdentification?.method === "single-receipt",
+          )
+        ) {
+          const planned = plan.lines[0];
+          const original = match.context?.receipts.find(
+            (r) =>
+              r.docEntry === planned.baseEntry &&
+              r.lineNum === planned.baseLine,
+          );
+          const base = bases.get(`20:${planned.baseEntry}`);
+          const fresh =
+            base && match.context
+              ? singleReceiptItem(
+                  match.invoice,
+                  {
+                    ...match.context,
+                    receipts: mapReceiptLines([base], [], sapFieldConfig()),
+                  },
+                  match.state,
+                )
+              : null;
+          if (
+            !fresh ||
+            fresh.itemCode !== planned.itemCode ||
+            fresh.lineNum !== planned.baseLine ||
+            !original ||
+            fresh.branchId !== original.branchId ||
+            fresh.poDocEntry !== original.poDocEntry ||
+            fresh.poLineNum !== original.poLineNum
+          ) {
+            throw new ApiError(
+              "The receipt no longer matches this invoice. Recheck the receipt before creating a draft.",
+              409,
+            );
+          }
         }
 
         await revalidateNonStockPoItems(plan, bases, (code) =>
@@ -442,7 +613,31 @@ export async function POST(request: Request, context: Context) {
             ? fetchSapOpenPOs(sapEnv, true)
             : Promise.resolve([]),
         ]);
-        Object.assign(payload, openDocumentDraftFields(plan, { grpos, pos }));
+        const entries = new Map<number, number>();
+        Object.assign(
+          payload,
+          openDocumentDraftFields(plan, { grpos, pos }, entries),
+          receiptInvoiceFields(plan, match.invoice, currency),
+        );
+        Object.assign(
+          payload,
+          poInvoiceFields(plan, match.invoice, currency, payload),
+        );
+        const expectedPoTotal = poTotalApplies(plan, currency)
+          ? match.invoice.total
+          : null;
+        for (const line of plan.lines) {
+          if (line.baseType !== 20) continue;
+          const entry = bases.get(`20:${line.baseEntry}`)?.AttachmentEntry;
+          if (entry === undefined) continue;
+          const current = entries.get(line.baseEntry);
+          if (current && current !== entry)
+            throw new MatchDraftError(
+              "Receipt attachments changed. Refresh the match.",
+            );
+          if (typeof entry === "number" && entry > 0)
+            entries.set(line.baseEntry, entry);
+        }
         if (
           !invoiceCurrencyMatchesSap(match.invoice.currency, currency, [
             match.invoice.vendorGstin,
@@ -459,23 +654,32 @@ export async function POST(request: Request, context: Context) {
           Series?: number;
           BPL_IDAssignedToInvoice?: number | null;
         };
-        const draftClient =
-          sapEnv === "live"
-            ? {
-                ...client,
-                createDraft: (draft: Record<string, unknown>) =>
-                  submitProductionDraft(
-                    db,
-                    {
-                      caseId: id,
-                      userId: user,
-                      vendor: plan.cardCode,
-                      invoice: plan.numAtCard,
-                    },
-                    () => client.createDraft(draft),
-                  ),
-              }
-            : client;
+        let attachment: Promise<number | undefined> | undefined;
+        const draftClient = {
+          ...client,
+          async createDraft(draft: Record<string, unknown>) {
+            if (entries.size) {
+              const entry = await (attachment ??= draftAttachmentEntry(
+                [...entries.values()],
+                client,
+              ));
+              draft.AttachmentEntry = entry;
+            }
+            const submit = () => client.createDraft(draft);
+            return sapEnv === "live"
+              ? submitProductionDraft(
+                  db,
+                  {
+                    caseId: id,
+                    userId: user,
+                    vendor: plan.cardCode,
+                    invoice: plan.numAtCard,
+                  },
+                  submit,
+                )
+              : submit();
+          },
+        };
         const created = await createMatchedDraft(draftClient, {
           payload,
           currency,
@@ -485,7 +689,29 @@ export async function POST(request: Request, context: Context) {
           numberingSeries: body?.numberingSeries,
           environment: sapEnv,
         });
-        return { match, plan, created, header, sourceLineGroups };
+        let review = draftReview(
+          created.submittedPayload,
+          created.created,
+          expectedPoTotal,
+        );
+        if (review.length && created.created.DocEntry) {
+          const fresh = await client
+            .getDraft(created.created.DocEntry)
+            .catch(() => null);
+          if (
+            fresh &&
+            fresh.DocEntry === created.created.DocEntry &&
+            fresh.CardCode === plan.cardCode
+          ) {
+            created.created = fresh;
+            review = draftReview(
+              created.submittedPayload,
+              fresh,
+              expectedPoTotal,
+            );
+          }
+        }
+        return { match, plan, created, header, sourceLineGroups, review };
       }, sapEnv);
     } catch (error) {
       if (error instanceof ApiError) throw error;
@@ -509,7 +735,7 @@ export async function POST(request: Request, context: Context) {
       );
     }
 
-    const { match, plan, created, header, sourceLineGroups } = outcome;
+    const { match, plan, created, header, sourceLineGroups, review } = outcome;
     const docEntry = created.created.DocEntry;
     if (!Number.isInteger(docEntry) || !docEntry) {
       return NextResponse.json(
@@ -555,6 +781,8 @@ export async function POST(request: Request, context: Context) {
           freightExcluded: plan.freightExcluded,
           draftHeaderFields: header.values,
           draftHeaderEvidence: header.preview.fields,
+          weightReview: header.preview.weightReview,
+          review,
           submittedPayload: created.submittedPayload,
           draftLineSources: sourceLineGroups,
         },
@@ -583,6 +811,7 @@ export async function POST(request: Request, context: Context) {
         allocations: match.state.allocations,
         draftHeaderFields: header.values,
         draftHeaderEvidence: header.preview.fields,
+        weightReview: header.preview.weightReview,
         requestedNumberingSeries: body?.numberingSeries ?? null,
         numberingSeries: created.series,
       },
@@ -598,9 +827,12 @@ export async function POST(request: Request, context: Context) {
       postingDate: created.postingDate,
       invoiceDate: plan.taxDate,
       usedHistoricalTestPostingDate: created.usedHistoricalPostingDate,
-      message: created.usedHistoricalPostingDate
-        ? `${sapName} A/P Invoice Draft ${docEntry} created with posting date ${created.postingDate}. The vendor invoice date ${plan.taxDate} was kept; SAP Test had no reporting rate for it. No invoice was posted.`
-        : `${sapName} A/P Invoice Draft ${docEntry} created. No invoice was posted.`,
+      reviewRequired: review.length > 0,
+      message: review.length
+        ? `Draft ${docEntry} saved. Check the ${review.join(" and ")} in SAP before posting. Do not create another draft.`
+        : created.usedHistoricalPostingDate
+          ? `${sapName} A/P Invoice Draft ${docEntry} created with posting date ${created.postingDate}. The vendor invoice date ${plan.taxDate} was kept; SAP Test had no reporting rate for it. No invoice was posted.`
+          : `${sapName} A/P Invoice Draft ${docEntry} created. No invoice was posted.`,
     };
   });
 }

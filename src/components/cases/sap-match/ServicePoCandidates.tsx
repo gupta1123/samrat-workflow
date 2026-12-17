@@ -498,6 +498,11 @@ export function ServicePoCandidates({
                               {items ? "Item description" : "Description"}:{" "}
                               {description || "Not recorded"}
                             </span>
+                            {candidate.descriptionMatch && (
+                              <span className="block text-xs font-semibold text-emerald-800">
+                                Similar description · check balance
+                              </span>
+                            )}
                             {candidate.poEvidence?.lineRemarks ? (
                               <span className="block whitespace-pre-wrap break-words text-[#6b5d50]">
                                 Free text: {candidate.poEvidence.lineRemarks}

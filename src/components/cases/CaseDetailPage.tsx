@@ -3,6 +3,7 @@
 import { getFriendlyAnalysisStartError } from "@/lib/analysis-start";
 import { usePrivateDocumentUrl } from "@/lib/use-private-document-url";
 
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -50,14 +51,51 @@ import {
 import { PdfEvidencePreview } from "@/components/cases/PdfEvidencePreview";
 import { loadPdfPreviewRuntime, pdfPreviewPage } from "@/lib/pdf-preview";
 import type { PDFWorker } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { PacketIntelligencePanel } from "@/components/cases/PacketIntelligencePanel";
-import { ShipmentBatchPanel } from "@/components/cases/ShipmentBatchPanel";
 import styles from "@/components/cases/CaseDetailPage.module.css";
-import { AnalysisOptionsDialog } from "@/components/workspace/AnalysisOptionsDialog";
 import { AnalysisModeActions } from "@/components/workspace/AnalysisModeActions";
-import { DocumentPicker } from "@/components/workspace/DocumentPicker";
-import { DuplicateUploadDialog } from "@/components/workspace/DuplicateUploadDialog";
-import { SavedDocumentDialog } from "@/components/workspace/SavedDocumentDialog";
+
+const PacketIntelligencePanel = dynamic(
+  () =>
+    import("@/components/cases/PacketIntelligencePanel").then(
+      (mod) => mod.PacketIntelligencePanel,
+    ),
+  { ssr: false },
+);
+const ShipmentBatchPanel = dynamic(
+  () =>
+    import("@/components/cases/ShipmentBatchPanel").then(
+      (mod) => mod.ShipmentBatchPanel,
+    ),
+  { ssr: false },
+);
+const AnalysisOptionsDialog = dynamic(
+  () =>
+    import("@/components/workspace/AnalysisOptionsDialog").then(
+      (mod) => mod.AnalysisOptionsDialog,
+    ),
+  { ssr: false },
+);
+const DocumentPicker = dynamic(
+  () =>
+    import("@/components/workspace/DocumentPicker").then(
+      (mod) => mod.DocumentPicker,
+    ),
+  { ssr: false },
+);
+const DuplicateUploadDialog = dynamic(
+  () =>
+    import("@/components/workspace/DuplicateUploadDialog").then(
+      (mod) => mod.DuplicateUploadDialog,
+    ),
+  { ssr: false },
+);
+const SavedDocumentDialog = dynamic(
+  () =>
+    import("@/components/workspace/SavedDocumentDialog").then(
+      (mod) => mod.SavedDocumentDialog,
+    ),
+  { ssr: false },
+);
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -68,7 +106,10 @@ import {
 } from "@/components/ui/tooltip";
 import { normalizeUploadFiles } from "@/lib/client-image-upload";
 import { getAnalysisIntegrityApprovalBlockReason } from "@/lib/analysis-integrity";
-import { getSavedCaseInvoiceApprovalBlockReason } from "@/lib/invoice-approval";
+import {
+  invoiceReviewLabel,
+  getSavedCaseInvoiceApprovalBlockReason,
+} from "@/lib/invoice-approval";
 import { getCaseDisplayStatus } from "@/lib/case-status";
 import { getCaseInvoiceTotal } from "@/lib/case-invoice-total";
 import { getPersistedCaseIssues } from "@/lib/case-issues";
@@ -96,6 +137,7 @@ import {
   fetchCaseDetail,
   fetchCaseDetailPreferCache,
   fetchCaseFileSignedUrlPreferCache,
+  primeCaseDetailCache,
   updateCaseDecision,
   type CaseDecision,
   type SavedCaseDetail,
@@ -1352,10 +1394,23 @@ function CaseDetailSkeleton() {
   );
 }
 
-export function CaseDetailPage({ caseId }: { caseId: string }) {
+export function CaseDetailPage({
+  caseId,
+  initialDetail = null,
+}: {
+  caseId: string;
+  initialDetail?: SavedCaseDetail | null;
+}) {
+  const matchingInitial =
+    initialDetail && initialDetail.case.id === caseId ? initialDetail : null;
   const router = useRouter();
-  const [detail, setDetail] = useState<SavedCaseDetail | null>(null);
-  const [status, setStatus] = useState<LoadState>("loading");
+  const [detail, setDetail] = useState<SavedCaseDetail | null>(matchingInitial);
+  const [status, setStatus] = useState<LoadState>(
+    matchingInitial ? "ready" : "loading",
+  );
+  const consumedInitialIdRef = useRef<string | null>(
+    matchingInitial ? matchingInitial.case.id : null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [analysisStatus, setAnalysisStatus] = useState<
     "idle" | "processing" | "error"
@@ -1426,6 +1481,18 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
     // A failed warm-up is retried by the viewer and must not hide case details.
     void loadPdfPreviewRuntime().catch(() => {});
 
+    if (
+      matchingInitial &&
+      loadAttempt === 0 &&
+      consumedInitialIdRef.current === caseId
+    ) {
+      consumedInitialIdRef.current = null;
+      primeCaseDetailCache(matchingInitial);
+      return () => {
+        active = false;
+      };
+    }
+
     fetchCaseDetailPreferCache(caseId)
       .then((payload) => {
         if (!active) return;
@@ -1445,7 +1512,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
     return () => {
       active = false;
     };
-  }, [caseId, loadAttempt]);
+  }, [caseId, loadAttempt, matchingInitial]);
 
   useEffect(() => {
     setSignedFileUrls({});
@@ -3201,7 +3268,7 @@ export function CaseDetailPage({ caseId }: { caseId: string }) {
             "Procurement packet"
           }
           poNumber={detail.case.poNumber}
-          invoiceNumber={detail.case.invoiceNumber}
+          invoiceNumber={invoiceReviewLabel(detail)}
           dateLabel={extractedDate || createdDate}
           amountLabel={headerInvoiceAmount}
           uploadedLabel={uploadedLabel}
