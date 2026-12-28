@@ -81,8 +81,10 @@ export type ShipFromControl = ReturnType<typeof useShipFrom>;
 export function ShipFromField({
   control,
   disabled = false,
+  framed = true,
 }: {
   control: ShipFromControl;
+  framed?: boolean;
   disabled?: boolean;
 }) {
   if (!control) return null;
@@ -110,7 +112,9 @@ export function ShipFromField({
   const differs = selected && preview.gstin && selected.gstin !== preview.gstin;
   const changed = value && value !== preview.original;
   return (
-    <div className="space-y-1.5 rounded-lg border border-[#dfd7ca] bg-white p-3 text-xs text-[#3d3530]">
+    <div
+      className={`min-w-0 space-y-1.5 text-xs text-[#3d3530] ${framed ? "rounded-lg border border-[#dfd7ca] bg-white p-3" : ""}`}
+    >
       <div className="flex flex-wrap items-baseline justify-between gap-1">
         <span className="font-semibold">Ship From ID</span>
         <span className="text-[11px] text-[#6b5d50]">

@@ -119,38 +119,39 @@ export function QuickViewProvider({
           <Dialog.Portal>
             <Dialog.Overlay className="fixed inset-0 z-50 bg-[#241a11]/35" />
             <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-full max-w-[1040px] flex-col bg-[#f8f6f2] text-[#111827] shadow-2xl outline-none">
-              <header className="flex flex-wrap items-center gap-3 border-b border-stone-200 bg-white px-4 py-3">
-                <div className="min-w-0 flex-1 basis-52">
-                  <Dialog.Title className="truncate font-semibold">
+              <header className="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-3 bg-white px-4 pb-2 pt-4 sm:px-6">
+                <div className="order-1 min-w-0 flex-1 basis-[calc(100%-11rem)] sm:basis-52">
+                  <Dialog.Title className="truncate text-lg font-semibold leading-7">
                     {item.title}
                   </Dialog.Title>
-                  <Dialog.Description className="text-xs text-stone-600">
+                  <Dialog.Description className="truncate text-xs text-stone-600">
                     {item.reference} · Quick view
                   </Dialog.Description>
                 </div>
-                {!busy && (
-                  <Link
-                    href={`/cases/${item.id}`}
-                    prefetch={false}
-                    className="inline-flex items-center gap-1 text-xs underline"
-                  >
-                    View case <ArrowUpRight size={14} />
-                  </Link>
-                )}
-                <label className="flex items-center gap-1 text-xs">
+                <label className="order-3 flex items-center gap-2 text-xs text-stone-600 sm:order-2">
                   <input
                     type="checkbox"
+                    className="size-4 accent-[#2d6a4f]"
                     checked={auto}
                     disabled={busy}
                     onChange={(e) => setAuto(e.target.checked)}
                   />
                   Auto-next after decision
                 </label>
-                <div className="flex items-center text-xs gap-1">
+                {!busy && (
+                  <Link
+                    href={`/cases/${item.id}`}
+                    prefetch={false}
+                    className="order-4 ml-auto inline-flex h-8 items-center gap-1.5 rounded-md border border-stone-200 px-3 text-xs font-medium hover:bg-stone-50 sm:order-3 sm:ml-0"
+                  >
+                    View case <ArrowUpRight size={14} />
+                  </Link>
+                )}
+                <div className="order-2 flex items-center gap-2 text-xs tabular-nums sm:order-4">
                   <button
                     disabled={busy || !index}
                     aria-label="Previous case"
-                    className="rounded border p-1.5 disabled:opacity-30"
+                    className="flex size-8 items-center justify-center rounded-md border border-stone-200 hover:bg-stone-50 disabled:opacity-30"
                     onClick={() => move(index - 1)}
                   >
                     <ChevronLeft size={16} />
@@ -159,7 +160,7 @@ export function QuickViewProvider({
                   <button
                     disabled={busy || index === queue.length - 1}
                     aria-label="Next case"
-                    className="rounded border p-1.5 disabled:opacity-30"
+                    className="flex size-8 items-center justify-center rounded-md border border-stone-200 hover:bg-stone-50 disabled:opacity-30"
                     onClick={() => move(index + 1)}
                   >
                     <ChevronRight size={16} />
@@ -167,7 +168,7 @@ export function QuickViewProvider({
                   <Dialog.Close
                     disabled={busy}
                     aria-label="Close quick view"
-                    className="p-2"
+                    className="ml-1 flex size-8 items-center justify-center rounded-md hover:bg-stone-100"
                   >
                     <X size={18} />
                   </Dialog.Close>
@@ -176,7 +177,7 @@ export function QuickViewProvider({
               {notice && (
                 <div
                   role="status"
-                  className="bg-green-50 px-4 py-2 text-xs text-green-900"
+                  className="shrink-0 bg-green-50 px-4 py-2.5 text-xs text-green-900 sm:px-6"
                 >
                   {notice}
                 </div>
@@ -195,7 +196,7 @@ export function QuickViewProvider({
                   }}
                 />
               ) : (
-                <div className="overflow-auto p-4">
+                <div className="min-h-0 flex-1 overflow-auto border-t border-stone-200 p-4 sm:p-6">
                   <SapQuickView key={item.id} caseId={item.id} />
                 </div>
               )}

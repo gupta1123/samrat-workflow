@@ -107,7 +107,9 @@ export function DraftHeaderFields({
     !!carrier &&
     !preview?.transporter.options.some((o) => o.value === carrier);
   return (
-    <div className="space-y-2 text-[11px] text-[#3d3530]">
+    <div
+      className={`text-[11px] text-[#3d3530] ${confirming ? "space-y-4" : "space-y-2"}`}
+    >
       {error ? (
         <p role="alert" className="text-[#b91c1c]">
           {error}{" "}
@@ -131,7 +133,7 @@ export function DraftHeaderFields({
         </p>
       ) : (
         <>
-          <div className="space-y-2">
+          <div className={confirming ? "space-y-3" : "space-y-2"}>
             {confirming ? (
               <PostingFieldGrid
                 fields={preview.fields.filter((field) =>
@@ -165,10 +167,11 @@ export function DraftHeaderFields({
               shipFrom={shipFrom}
               series={series}
               disabled={busy}
+              framed={false}
             />
           )}
           {confirming ? (
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid gap-x-5 gap-y-4 sm:grid-cols-2">
               {(["transporter", "materialForm"] as const)
                 .filter((key) => !preview.service || preview[key].required)
                 .map((key) =>
@@ -178,10 +181,11 @@ export function DraftHeaderFields({
                       control={managed}
                       info={preview.transporter}
                       disabled={busy || fetching}
+                      framed={false}
                     />
                   ) : (
-                    <div key={key} className="space-y-1">
-                      <span className="block text-[10px] font-medium text-[#6b5d50]">
+                    <div key={key} className="min-w-0 space-y-1.5">
+                      <span className="block text-xs font-semibold text-[#3d3530]">
                         {key === "transporter"
                           ? "Transporter"
                           : "Material Form"}
@@ -217,7 +221,9 @@ export function DraftHeaderFields({
             />
           )}
           {!preview.service && (
-            <div className="space-y-2 rounded-lg border border-[#e0d8cc] bg-white p-3">
+            <div
+              className={`rounded-lg border border-[#e0d8cc] bg-white p-3 ${confirming ? "grid gap-x-5 gap-y-3 sm:grid-cols-2" : "space-y-2"}`}
+            >
               {(["supplier", "samrat"] as const).map((key) => {
                 const field = preview.fields.find(
                   (f) =>
@@ -312,7 +318,7 @@ export function DraftHeaderFields({
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button
             size="sm"
-            className="h-7 text-[11px]"
+            className="h-8 text-[11px]"
             disabled={
               busy ||
               fetching ||
@@ -354,7 +360,7 @@ export function DraftHeaderFields({
           <Button
             size="sm"
             variant="outline"
-            className="h-7 text-[11px]"
+            className="h-8 text-[11px]"
             disabled={busy}
             onClick={onCancel}
           >

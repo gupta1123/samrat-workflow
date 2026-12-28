@@ -130,10 +130,12 @@ export function useInvoiceSeries(
 
 export type SeriesControl = ReturnType<typeof useInvoiceSeries>;
 
-function InvoiceSeriesField({
+export function InvoiceSeriesField({
   control,
   disabled,
+  framed = true,
 }: {
+  framed?: boolean;
   control: NonNullable<SeriesControl>;
   disabled: boolean;
 }) {
@@ -178,7 +180,9 @@ function InvoiceSeriesField({
   );
   const changed = value && value !== automatic;
   return (
-    <div className="min-w-0 space-y-1.5 rounded-lg border border-[#dfd7ca] bg-white p-3 text-xs text-[#3d3530]">
+    <div
+      className={`min-w-0 space-y-1.5 text-xs text-[#3d3530] ${framed ? "rounded-lg border border-[#dfd7ca] bg-white p-3" : ""}`}
+    >
       <div className="flex flex-wrap items-baseline justify-between gap-1">
         <span className="font-semibold">Series</span>
         <span className="text-[11px] text-[#6b5d50]">{preview.source}</span>
@@ -229,16 +233,30 @@ export function DraftLocationFields({
   shipFrom,
   series,
   disabled = false,
+  framed = true,
 }: {
+  framed?: boolean;
   shipFrom?: ShipFromControl;
   series?: SeriesControl;
   disabled?: boolean;
 }) {
   if (!shipFrom && !series) return null;
   return (
-    <div className="grid min-w-0 gap-2 [grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr))]">
-      <ShipFromField control={shipFrom ?? null} disabled={disabled} />
-      {series && <InvoiceSeriesField control={series} disabled={disabled} />}
+    <div
+      className={`grid min-w-0 ${framed ? "gap-2" : "gap-x-5 gap-y-4"} [grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr))]`}
+    >
+      <ShipFromField
+        control={shipFrom ?? null}
+        disabled={disabled}
+        framed={framed}
+      />
+      {series && (
+        <InvoiceSeriesField
+          control={series}
+          disabled={disabled}
+          framed={framed}
+        />
+      )}
     </div>
   );
 }

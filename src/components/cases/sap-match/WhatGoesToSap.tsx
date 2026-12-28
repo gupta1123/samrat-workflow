@@ -271,7 +271,7 @@ export function WhatGoesToSap({
           </article>
         </div>
       </details>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[#ece6dc] px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-[#ece6dc] px-4 py-3 has-[>:only-child:empty]:hidden">
         {servicePreview && !saved && result.status !== "ready" ? (
           <span className="text-[11px] text-[#6b5d50]">
             Matching incomplete · Invoice taxable value{" "}

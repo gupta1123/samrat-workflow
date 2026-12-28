@@ -1396,13 +1396,13 @@ export function CaseMismatchPage({
   const content = (
     <div className="flex min-h-0 h-full flex-col bg-[#f7f4ef] animate-in fade-in duration-500">
       {quick ? (
-        <div className="flex flex-wrap items-center gap-3 border-b bg-white px-4 text-sm">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-6 border-b border-stone-200 bg-white px-4 text-sm sm:px-6">
           {(["sap", "mismatches", "documents"] as const).map((tab) => (
             <button
               key={tab}
               disabled={quick.busy}
               aria-pressed={pdf ? tab === "documents" : tab === reviewMode}
-              className="border-b-2 border-transparent py-3 aria-pressed:border-green-800 aria-pressed:font-semibold"
+              className="-mb-px border-b-2 border-transparent py-3 text-stone-600 hover:text-[#111827] aria-pressed:border-green-800 aria-pressed:font-semibold aria-pressed:text-[#111827]"
               onClick={() => {
                 setPdf(tab === "documents");
                 if (tab === "documents") setReviewMode("sap");
@@ -1418,22 +1418,27 @@ export function CaseMismatchPage({
                     ")"}
             </button>
           ))}
-          <span className="ml-auto text-xs">
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs text-stone-600 sm:ml-auto">
             {detail?.case.invoiceNumber && (
-              <>Invoice {detail.case.invoiceNumber} · </>
+              <span>Invoice {detail.case.invoiceNumber}</span>
             )}
             {amount > 0 && invoice?.extractedFields.currency === "INR" && (
-              <strong>
+              <strong className="text-sm font-semibold tabular-nums text-[#111827]">
                 {amount.toLocaleString("en-IN", {
                   style: "currency",
                   currency: "INR",
-                })}{" "}
-                ·{" "}
+                })}
               </strong>
             )}
-            {detail?.case.status === "completed"
-              ? "Awaiting decision"
-              : detail?.case.status}
+            {detail && (
+              <span
+                className={`inline-block rounded-full px-2.5 py-1 font-medium first-letter:uppercase ${detail.case.status === "accepted" ? "bg-[#ebf5ee] text-[#1b4332]" : detail.case.status === "rejected" ? "bg-[#fbf0ef] text-[#8c1d18]" : "bg-[#fdf1dc] text-[#8a5207]"}`}
+              >
+                {detail.case.status === "completed"
+                  ? "Awaiting decision"
+                  : detail.case.status}
+              </span>
+            )}
           </span>
         </div>
       ) : (
@@ -1534,7 +1539,9 @@ export function CaseMismatchPage({
         >
           {/* Grouped issue navigation */}
           {(!quick || reviewMode === "mismatches") && (
-            <aside className="flex min-h-0 shrink-0 flex-col border-b border-[#e0d8cc] bg-white lg:w-60 lg:border-b-0 lg:border-r">
+            <aside
+              className={`flex min-h-0 shrink-0 flex-col border-b border-[#e0d8cc] bg-white lg:border-b-0 lg:border-r ${quick ? "max-h-[35%] lg:max-h-none lg:w-72" : "lg:w-60"}`}
+            >
               {/* Desktop Only: Case Meta Summary */}
               <div className="hidden">
                 <div className="flex items-center gap-2 mb-4">
@@ -1576,7 +1583,9 @@ export function CaseMismatchPage({
               </div>
 
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
-                <div className="border-b border-[#ece6dc] bg-[#fbfaf8] px-4 py-3">
+                <div
+                  className={`border-b border-[#ece6dc] bg-[#fbfaf8] px-4 py-3 ${quick ? "sm:px-6" : ""}`}
+                >
                   <h3 className="text-xs font-semibold tracking-wide text-[#3d3530]">
                     Review
                   </h3>
@@ -1642,7 +1651,7 @@ export function CaseMismatchPage({
                           className="border-b border-[#f0ece4] last:border-0"
                         >
                           <button
-                            className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition border-b border-[#f0ece4]/60 ${isActiveGroup ? "bg-[#ede6d9]/35" : "bg-[#fbfaf8] hover:bg-[#f0ece6]"}`}
+                            className={`flex w-full items-center gap-2 ${quick ? "px-4 py-3 sm:px-6" : "px-3 py-1.5"} text-left transition border-b border-[#f0ece4]/60 ${isActiveGroup ? "bg-[#ede6d9]/35" : "bg-[#fbfaf8] hover:bg-[#f0ece6]"}`}
                             onClick={() => handleToggleGroup(group.key)}
                             type="button"
                             aria-expanded={isExpanded}
@@ -1655,7 +1664,9 @@ export function CaseMismatchPage({
                               <span className="text-[11px] font-bold uppercase tracking-wide text-[#3d3530] leading-none">
                                 {group.label}
                               </span>
-                              <span className="text-[11px] font-normal text-[#8a7f72] leading-none">
+                              <span
+                                className={`text-[11px] font-normal text-[#8a7f72] leading-none ${quick ? "hidden" : ""}`}
+                              >
                                 ·{" "}
                                 {group.pending > 0
                                   ? `${group.pending} to do`
@@ -1785,7 +1796,7 @@ export function CaseMismatchPage({
                     inert={quick?.busy}
                     className={
                       quick
-                        ? "w-full"
+                        ? "w-full sm:p-2"
                         : "mx-auto w-full max-w-6xl px-4 py-3 sm:px-6 sm:py-4 lg:px-8"
                     }
                   >
@@ -1810,7 +1821,9 @@ export function CaseMismatchPage({
                 </div>
               ) : null}
               {reviewMode === "mismatches" ? (
-                <div className="mx-auto w-full max-w-6xl px-4 py-3 sm:px-6 sm:py-4 lg:px-8">
+                <div
+                  className={`mx-auto w-full max-w-6xl px-4 py-3 sm:px-6 sm:py-4 ${quick ? "" : "lg:px-8"}`}
+                >
                   {visibleMismatches.length === 0 ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-[#e0d8cc] bg-white p-12 text-center shadow-sm mt-8">
                       <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl border border-[#ded8d0] bg-[#fbfaf8] text-[#2d6a4f]">
@@ -2203,7 +2216,9 @@ export function CaseMismatchPage({
             {reviewMode === "mismatches" &&
               visibleMismatches.length > 0 &&
               activeMismatch && (
-                <footer className="z-20 shrink-0 border-t border-[#e0d8cc] bg-[#fbfaf8]/95 px-4 py-3 shadow-[0_-8px_24px_rgba(45,36,28,0.06)] backdrop-blur sm:px-6 lg:px-8">
+                <footer
+                  className={`z-20 shrink-0 border-t border-[#e0d8cc] bg-[#fbfaf8]/95 px-4 py-3 shadow-[0_-8px_24px_rgba(45,36,28,0.06)] backdrop-blur sm:px-6 ${quick ? "" : "lg:px-8"}`}
+                >
                   <div className="mx-auto flex max-w-5xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2.5">
@@ -2393,7 +2408,7 @@ export function CaseMismatchPage({
           className={
             reviewMode === "mismatches"
               ? "hidden"
-              : "max-h-[48vh] shrink-0 overflow-auto border-t bg-white px-4 py-3 empty:hidden"
+              : "max-h-[60vh] shrink-0 overflow-auto border-t border-stone-200 bg-white px-4 py-4 empty:hidden sm:px-6"
           }
         />
       )}

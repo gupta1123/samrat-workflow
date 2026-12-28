@@ -15,21 +15,25 @@ export function QuickDocuments({ detail }: { detail: SavedCaseDetail }) {
     detail.files.find((f) => f.originalName === invoice?.sourceFileName) ??
     detail.files[0];
   if (!file)
-    return <p className="p-4 text-sm">No original document available.</p>;
+    return (
+      <p className="p-4 text-sm sm:p-6">No original document available.</p>
+    );
   return (
     <div className="flex h-full flex-col">
-      <select
-        aria-label="Original document"
-        className="m-2 rounded border bg-white p-2 text-sm"
-        value={file.id}
-        onChange={(e) => setSelected(e.target.value)}
-      >
-        {detail.files.map((f) => (
-          <option key={f.id} value={f.id}>
-            {f.originalName}
-          </option>
-        ))}
-      </select>
+      <div className="shrink-0 bg-white px-4 py-3 sm:px-6">
+        <select
+          aria-label="Original document"
+          className="h-9 w-full rounded-md border border-stone-200 bg-white px-3 text-sm"
+          value={file.id}
+          onChange={(e) => setSelected(e.target.value)}
+        >
+          {detail.files.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.originalName}
+            </option>
+          ))}
+        </select>
+      </div>
       <Original
         start={
           invoice?.sourceFileName === file.originalName
@@ -83,7 +87,7 @@ function Original({
   });
   if (error || failed)
     return (
-      <p role="alert" className="p-4">
+      <p role="alert" className="p-4 text-sm sm:p-6">
         Couldn’t load this file. Reopen Documents to try again.
       </p>
     );
@@ -99,14 +103,20 @@ function Original({
         />
       </div>
     ) : (
-      <p role="status">Loading image…</p>
+      <p role="status" className="p-4 text-sm sm:p-6">
+        Loading image…
+      </p>
     );
   if (file.mimeType !== "application/pdf" && !/\.pdf$/i.test(file.originalName))
-    return <p className="p-4">Preview unavailable for this file type.</p>;
+    return (
+      <p className="p-4 text-sm sm:p-6">
+        Preview unavailable for this file type.
+      </p>
+    );
   const current = count ? Math.min(page, count) : page;
   return (
     <>
-      <div className="flex items-center justify-center gap-3 py-2 text-xs [&_button]:rounded [&_button]:border [&_button]:bg-white [&_button]:p-2 [&_button:disabled]:opacity-40">
+      <div className="flex shrink-0 flex-wrap items-center justify-center gap-3 border-b border-stone-200 bg-white px-4 pb-3 text-xs tabular-nums sm:px-6 [&_button]:h-8 [&_button]:min-w-8 [&_button]:rounded-md [&_button]:border [&_button]:border-stone-200 [&_button]:bg-white [&_button]:px-3 [&_button:disabled]:opacity-40">
         <button disabled={current <= 1} onClick={() => setPage(current - 1)}>
           Previous page
         </button>

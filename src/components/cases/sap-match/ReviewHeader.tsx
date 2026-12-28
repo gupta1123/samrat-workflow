@@ -370,10 +370,12 @@ export function ReviewHeader({
       : names[0];
 
   return (
-    <div className="space-y-2">
-      <section className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <h2 className="flex items-center gap-2.5 text-[18px] font-semibold tracking-[-0.02em] text-[#111827]">
-          <span className={`h-[9px] w-[9px] rounded-full ${DOT[tone]}`} />
+    <div className="space-y-3">
+      <section className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h2 className="flex min-w-0 flex-1 basis-72 items-center gap-2.5 text-[18px] font-semibold tracking-[-0.02em] text-[#111827]">
+          <span
+            className={`h-[9px] w-[9px] shrink-0 rounded-full ${DOT[tone]}`}
+          />
           {title}
         </h2>
         <div className="ml-auto flex items-center gap-2">

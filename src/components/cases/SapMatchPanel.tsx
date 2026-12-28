@@ -1,7 +1,12 @@
 "use client";
-import { useShipFrom, type ShipFromControl } from "./sap-match/ShipFromField";
+import {
+  ShipFromField,
+  useShipFrom,
+  type ShipFromControl,
+} from "./sap-match/ShipFromField";
 import {
   DraftLocationFields,
+  InvoiceSeriesField,
   useInvoiceSeries,
   type SeriesControl,
 } from "./sap-match/InvoiceSeriesField";
@@ -597,6 +602,16 @@ export function SapMatchPanel({
       : decision === "accepted" &&
         (data.postable ||
           (localDecision === "accepted" && data.caseStatus === "completed")));
+  const draftButton = canDraft ? (
+    <Button
+      size="sm"
+      className="h-8 rounded-lg px-3 text-[11px] font-medium"
+      disabled={busy || creating}
+      onClick={() => setConfirmingDraft(true)}
+    >
+      {pending ? "Approve & create draft" : "Create SAP draft"}
+    </Button>
+  ) : null;
   const footer =
     quick?.footer &&
     ["completed", "accepted", "rejected"].includes(decision) &&
@@ -631,9 +646,22 @@ export function SapMatchPanel({
                 onConfirm={(choices) => void createDraft(choices, pending)}
               />
             ) : (
-              <div className="flex flex-wrap items-end justify-between gap-2">
+              <>
                 {pending ? (
                   <CaseDecisionActions
+                    bar
+                    primary={draftButton}
+                    link={
+                      approvalBlockedReason && onOpenIssues ? (
+                        <button
+                          type="button"
+                          className="ml-2 font-medium text-[#6b4a33] underline"
+                          onClick={onOpenIssues}
+                        >
+                          Go to Issues
+                        </button>
+                      ) : null
+                    }
                     caseId={caseId}
                     blockedReason={approvalBlockedReason}
                     disabled={busy || creating || polling}
@@ -650,20 +678,14 @@ export function SapMatchPanel({
                     }}
                   />
                 ) : (
-                  <span>
-                    {decision === "accepted" ? "Approved" : "Rejected"}
-                  </span>
+                  <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
+                    <span className="font-medium">
+                      {decision === "accepted" ? "Approved" : "Rejected"}
+                    </span>
+                    {draftButton}
+                  </div>
                 )}
-                {canDraft ? (
-                  <Button
-                    size="sm"
-                    disabled={busy || creating}
-                    onClick={() => setConfirmingDraft(true)}
-                  >
-                    {pending ? "Approve & create draft" : "Create SAP draft"}
-                  </Button>
-                ) : null}
-              </div>
+              </>
             )}
           </div>,
           quick.footer,
@@ -1172,7 +1194,7 @@ function Matched({
     ) : null;
 
   return (
-    <div className="space-y-4 px-4 py-3">
+    <div className={`px-4 py-3 ${hideActions ? "space-y-5" : "space-y-4"}`}>
       <MatchUpdateNotice lineIndex={null} />
       <ReviewHeader
         title={
@@ -1181,7 +1203,9 @@ function Matched({
               ? `Posted as A/P Invoice ${ap.sap_docnum}`
               : "Draft saved in SAP"
             : heldByIssues
-              ? heldTitle
+              ? hideActions
+                ? "SAP match complete"
+                : heldTitle
               : review.title
         }
         tone={ap ? "ok" : review.tone}
@@ -1222,14 +1246,44 @@ function Matched({
         onRefresh={onRefresh}
       />
 
-      {!locked && !confirmingDraft && (
+      {hideActions && !locked && !confirmingDraft && (shipFrom || series) ? (
+        <section className="overflow-hidden rounded-xl border border-[#e0d8cc] bg-white">
+          <h3 className="border-b border-[#ece6dc] px-4 py-3 text-[12px] font-semibold text-[#111827]">
+            Draft details
+          </h3>
+          <div className="grid gap-x-6 gap-y-5 p-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr))] [&_.min-h-8]:min-h-9 [&_select]:h-9 [&_select]:py-0">
+            <ShipFromField
+              control={shipFrom ?? null}
+              disabled={busy || creating || validationRequired}
+              framed={false}
+            />
+            {series && (
+              <InvoiceSeriesField
+                control={series}
+                disabled={busy || creating || validationRequired}
+                framed={false}
+              />
+            )}
+            {transporter && (
+              <TransporterPreview
+                key={transporter.revision}
+                caseId={caseId}
+                control={transporter}
+                disabled={busy || creating || validationRequired}
+                framed={false}
+              />
+            )}
+          </div>
+        </section>
+      ) : null}
+      {!hideActions && !locked && !confirmingDraft && (
         <DraftLocationFields
           shipFrom={shipFrom}
           series={series}
           disabled={busy || creating || validationRequired}
         />
       )}
-      {!locked && !confirmingDraft && transporter && (
+      {!hideActions && !locked && !confirmingDraft && transporter && (
         <TransporterPreview
           key={transporter.revision}
           caseId={caseId}
@@ -1237,7 +1291,7 @@ function Matched({
           disabled={busy || creating || validationRequired}
         />
       )}
-      {heldByIssues && onOpenIssues ? (
+      {!hideActions && heldByIssues && onOpenIssues ? (
         <button
           type="button"
           className="text-[11px] font-medium text-[#6b4a33] underline"

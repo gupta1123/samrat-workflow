@@ -53,17 +53,27 @@ export function TransporterField({
   control,
   info,
   disabled,
+  framed = true,
 }: {
   control: TransporterControl;
   info: Carrier;
+  framed?: boolean;
   disabled: boolean;
 }) {
   const value = control.manual ?? info.selectedValue;
   const selected = info.options.some((o) => o.value === value);
   return (
-    <div className="min-w-0 space-y-1 text-[11px]">
+    <div
+      className={`min-w-0 text-[11px] ${framed ? "space-y-1" : "space-y-1.5"}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-1 text-[#6b5d50]">
-        <span className="font-medium">Transporter</span>
+        <span
+          className={
+            framed ? "font-medium" : "text-xs font-semibold text-[#3d3530]"
+          }
+        >
+          Transporter
+        </span>
         {selected && (
           <span>
             {control.manual
@@ -109,9 +119,11 @@ export function TransporterPreview({
   caseId,
   control,
   disabled,
+  framed = true,
 }: {
   caseId: string;
   control: TransporterControl;
+  framed?: boolean;
   disabled: boolean;
 }) {
   const [info, setInfo] = useState<Carrier>();
@@ -132,9 +144,16 @@ export function TransporterPreview({
     };
   }, [caseId, attempt]);
   return (
-    <div className="rounded-lg border border-[#e0d8cc] bg-white p-3 text-[11px]">
+    <div
+      className={`min-w-0 text-[11px] ${framed ? "rounded-lg border border-[#e0d8cc] bg-white p-3" : ""}`}
+    >
       {info ? (
-        <TransporterField control={control} info={info} disabled={disabled} />
+        <TransporterField
+          control={control}
+          info={info}
+          disabled={disabled}
+          framed={framed}
+        />
       ) : failed ? (
         <p role="alert">
           Couldn’t load the transporter.{" "}
