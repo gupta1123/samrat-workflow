@@ -1,3 +1,4 @@
+import { resolveDraftTransporter } from "./draft-transporter";
 import { kataWeights, type ReceiptWeights } from "./kata-weights";
 export { draftWeightTonnes } from "./kata-weights";
 import type {
@@ -104,6 +105,7 @@ export function buildDraftHeaderFields(input: {
   metadata: Record<string, unknown>[];
   choices?: DraftFieldChoices;
   service: boolean;
+  tata?: boolean;
   receiptWeights?: ReceiptWeights;
 }): {
   values: Record<string, string | number | null>;
@@ -148,8 +150,6 @@ export function buildDraftHeaderFields(input: {
       ? identity(reference) === identity(input.invoice.invoiceNumber)
       : invoiceNumbers.length === 1;
   });
-  const candidates = (documents: Document[], key: string) =>
-    unique(documents.map((doc) => text(record(doc.extracted_fields)[key])));
   const dateSource = input.invoice.fieldSources?.find(
     (source) => source.field === "documentDate",
   );
@@ -247,6 +247,39 @@ export function buildDraftHeaderFields(input: {
       throw new Error(`SAP did not provide allowed ${label} choices.`);
     if (selected && !allowed.some((row) => row.value === selected))
       throw new Error(`The selected ${label} is not allowed by SAP.`);
+    if (name === "TRSPRT" && !input.service) {
+      const auto = resolveDraftTransporter(
+        linked,
+        input.invoice.invoiceNumber,
+        allowed,
+        !!input.tata,
+      );
+      if (
+        input.choices?.transporterAuto &&
+        (!auto.value || selected !== auto.value)
+      )
+        throw new Error(
+          "The transporter details changed. Refresh the SAP match and review the transporter again.",
+        );
+      const manual = !!selected && !input.choices?.transporterAuto;
+      const value = selected || auto.value;
+      const source = manual ? "Selected for this draft" : auto.source;
+      const notice = manual ? undefined : auto.notice;
+      if (notice) warnings.push(notice);
+      put(
+        name,
+        label,
+        value || null,
+        manual || !value ? source : "Scanned " + source,
+      );
+      return {
+        selectedValue: value,
+        options: allowed,
+        required,
+        source,
+        notice,
+      };
+    }
     const mapped = raw.length === 1 ? optionFor(raw[0], allowed) : "";
     if (raw.length && !mapped)
       warnings.push(
@@ -274,7 +307,7 @@ export function buildDraftHeaderFields(input: {
   };
   const transporter = choose(
     "TRSPRT",
-    input.service ? [] : candidates(linked, "transporterName"),
+    [],
     input.choices?.transporter,
     "Transporter",
   );

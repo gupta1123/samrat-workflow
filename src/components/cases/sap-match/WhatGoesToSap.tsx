@@ -18,6 +18,7 @@ import { SavedPostingCard } from "./SavedPostingPreview";
 // itself: who it is for and its references, the lines, then the totals. The
 // total and the create action sit right below it.
 export function WhatGoesToSap({
+  transporterShown,
   caseId,
   result,
   lines,
@@ -28,6 +29,7 @@ export function WhatGoesToSap({
   actions,
 }: {
   caseId?: string;
+  transporterShown?: boolean;
   result: MatchResult;
   lines: LineResult[];
   invoice?: MatchInvoice;
@@ -219,7 +221,10 @@ export function WhatGoesToSap({
             <footer className="grid gap-4 border-t border-[#ece6dc] px-4 py-3 sm:grid-cols-[1fr_minmax(0,16rem)]">
               <div className="min-w-0">
                 {caseId && expanded ? (
-                  <DraftHeaderFields caseId={caseId} />
+                  <DraftHeaderFields
+                    caseId={caseId}
+                    transporterShown={transporterShown}
+                  />
                 ) : null}
               </div>
               <dl className="space-y-1 text-[11px] tabular-nums">

@@ -1,3 +1,4 @@
+import { tataReceipt } from "@/lib/sap-match/draft-policy";
 import {
   shipFromPreview,
   shipFromEvidence,
@@ -116,6 +117,7 @@ async function loadHeader(
       receiptWeights,
       choices,
       service: match.result.method === "2-way",
+      tata: !!match.result.payload && tataReceipt(match.result.payload),
     });
   } catch (error) {
     throw new ApiError(
@@ -330,6 +332,7 @@ export async function GET(request: Request, context: Context) {
         choices: {},
         receiptWeights: selectedWeights(plan, receipts),
         service: match.result.method === "2-way",
+        tata: !!match.result.payload && tataReceipt(match.result.payload),
       }).preview;
     } catch (error) {
       throw new ApiError(
@@ -390,6 +393,7 @@ export async function POST(request: Request, context: Context) {
     )
       throw new ApiError("Choose a numbering series from SAP.", 400);
     const choices: DraftFieldChoices = {
+      transporterAuto: body?.transporterAuto === true,
       weightRevision:
         typeof body?.weightRevision === "string"
           ? body.weightRevision

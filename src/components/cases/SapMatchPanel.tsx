@@ -65,6 +65,11 @@ import { sapMatchPresentation, sapMessage } from "@/lib/sap-match/terminology";
 import { MatchLineCard } from "./sap-match/MatchLineCard";
 import { NonStockPoTable } from "./sap-match/NonStockPoTable";
 import { VendorLinker } from "./sap-match/VendorLinker";
+import {
+  useDraftTransporter,
+  TransporterPreview,
+  type TransporterControl,
+} from "./sap-match/TransporterField";
 import { WhatGoesToSap } from "./sap-match/WhatGoesToSap";
 import { DraftHeaderFields } from "./sap-match/DraftHeaderFields";
 import {
@@ -200,6 +205,7 @@ export function SapMatchPanel({
       data?.caseStatus !== "rejected",
   );
   const series = useInvoiceSeries(caseId, data, !!shipFrom);
+  const transporter = useDraftTransporter(caseId, data, !!shipFrom);
   const [localDecision, setLocalDecision] = useState<
     "accepted" | "rejected" | null
   >(null);
@@ -613,6 +619,7 @@ export function SapMatchPanel({
             )}
             {confirmingDraft && canDraft ? (
               <DraftHeaderFields
+                transporter={transporter}
                 shipFrom={shipFrom}
                 caseId={caseId}
                 confirming
@@ -801,6 +808,7 @@ export function SapMatchPanel({
         variant={variant}
         shipFrom={shipFrom}
         series={series}
+        transporter={transporter}
         hideActions={preview}
         data={data}
         ap={ap}
@@ -866,6 +874,7 @@ export function SapMatchPanel({
 }
 
 function Matched({
+  transporter,
   shipFrom,
   series,
   hideActions = false,
@@ -900,6 +909,7 @@ function Matched({
   hideActions?: boolean;
   shipFrom?: ShipFromControl;
   series?: SeriesControl;
+  transporter?: TransporterControl;
   data: SapMatchAvailable;
   ap: { status: string; sap_docnum: string | null } | undefined;
   busy: boolean;
@@ -1130,6 +1140,7 @@ function Matched({
         ) : result.status === "ready" ? (
           confirmingDraft ? (
             <DraftHeaderFields
+              transporter={transporter}
               shipFrom={shipFrom}
               caseId={caseId}
               confirming
@@ -1215,6 +1226,14 @@ function Matched({
         <DraftLocationFields
           shipFrom={shipFrom}
           series={series}
+          disabled={busy || creating || validationRequired}
+        />
+      )}
+      {!locked && !confirmingDraft && transporter && (
+        <TransporterPreview
+          key={transporter.revision}
+          caseId={caseId}
+          control={transporter}
           disabled={busy || creating || validationRequired}
         />
       )}
@@ -1335,6 +1354,7 @@ function Matched({
       ))}
 
       <WhatGoesToSap
+        transporterShown={!!transporter}
         caseId={hideActions && !locked ? undefined : caseId}
         invoice={invoice}
         result={result}

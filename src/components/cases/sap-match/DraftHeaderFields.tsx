@@ -12,6 +12,7 @@ import { draftSelectionsComplete } from "@/lib/sap-draft-fields";
 import { SearchSelect } from "@/components/ui/search-select";
 import { DraftLocationFields, type SeriesControl } from "./InvoiceSeriesField";
 import type { ShipFromControl } from "./ShipFromField";
+import { TransporterField, type TransporterControl } from "./TransporterField";
 import { PostingFieldGrid } from "./PostingFieldGrid";
 
 const formatWeight = (value: number) =>
@@ -31,6 +32,8 @@ export function DraftHeaderFields({
   onConfirm,
   onCancel,
   series,
+  transporter,
+  transporterShown,
 }: {
   caseId: string;
   shipFrom?: ShipFromControl;
@@ -41,6 +44,8 @@ export function DraftHeaderFields({
   onConfirm?: (choices: DraftFieldChoices) => void;
   onCancel?: () => void;
   series?: SeriesControl;
+  transporter?: TransporterControl;
+  transporterShown?: boolean;
 }) {
   const [preview, setPreview] = useState<DraftHeaderPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,6 +98,14 @@ export function DraftHeaderFields({
       active = false;
     };
   }, [caseId, retryVersion]);
+  const managed = transporter && !preview?.service ? transporter : undefined;
+  const carrier = managed
+    ? (managed.manual ?? preview?.transporter.selectedValue)
+    : choices.transporter;
+  const invalidCarrier =
+    !!managed &&
+    !!carrier &&
+    !preview?.transporter.options.some((o) => o.value === carrier);
   return (
     <div className="space-y-2 text-[11px] text-[#3d3530]">
       {error ? (
@@ -154,37 +167,52 @@ export function DraftHeaderFields({
               disabled={busy}
             />
           )}
-          {/* Choices are editable only in the explicit creation confirmation. */}
           {confirming ? (
             <div className="grid gap-2 sm:grid-cols-2">
               {(["transporter", "materialForm"] as const)
                 .filter((key) => !preview.service || preview[key].required)
-                .map((key) => (
-                  <div key={key} className="space-y-1">
-                    <span className="block text-[10px] font-medium text-[#6b5d50]">
-                      {key === "transporter" ? "Transporter" : "Material Form"}
-                    </span>
-                    <SearchSelect
-                      ariaLabel={
-                        key === "transporter"
-                          ? "Draft Transporter"
-                          : "Draft Material Form"
-                      }
-                      disabled={busy}
-                      options={preview[key].options}
-                      value={choices[key] ?? ""}
-                      placeholder="Search SAP…"
-                      onChange={(value) =>
-                        setChoices((current) => ({ ...current, [key]: value }))
-                      }
+                .map((key) =>
+                  key === "transporter" && managed ? (
+                    <TransporterField
+                      key={key}
+                      control={managed}
+                      info={preview.transporter}
+                      disabled={busy || fetching}
                     />
-                  </div>
-                ))}
+                  ) : (
+                    <div key={key} className="space-y-1">
+                      <span className="block text-[10px] font-medium text-[#6b5d50]">
+                        {key === "transporter"
+                          ? "Transporter"
+                          : "Material Form"}
+                      </span>
+                      <SearchSelect
+                        ariaLabel={
+                          key === "transporter"
+                            ? "Draft Transporter"
+                            : "Draft Material Form"
+                        }
+                        disabled={busy}
+                        options={preview[key].options}
+                        value={choices[key] ?? ""}
+                        placeholder="Search SAP…"
+                        onChange={(value) =>
+                          setChoices((current) => ({
+                            ...current,
+                            [key]: value,
+                          }))
+                        }
+                      />
+                    </div>
+                  ),
+                )}
             </div>
           ) : (
             <PostingFieldGrid
-              fields={preview.fields.filter((field) =>
-                ["U_TRSPRT", "U_MTRFORM"].includes(field.key),
+              fields={preview.fields.filter(
+                (field) =>
+                  field.key === "U_MTRFORM" ||
+                  (!transporterShown && field.key === "U_TRSPRT"),
               )}
             />
           )}
@@ -267,11 +295,17 @@ export function DraftHeaderFields({
               })}
             </div>
           )}
-          {Array.from(new Set(preview.warnings)).map((warning) => (
-            <p key={warning} className="text-[#9a5a0a]">
-              {warning}
-            </p>
-          ))}
+          {Array.from(new Set(preview.warnings))
+            .filter(
+              (w) =>
+                !(transporterShown || managed) ||
+                w !== preview.transporter.notice,
+            )
+            .map((warning) => (
+              <p key={warning} className="text-[#9a5a0a]">
+                {warning}
+              </p>
+            ))}
         </>
       )}
       {confirming ? (
@@ -288,11 +322,21 @@ export function DraftHeaderFields({
               !!error ||
               !series?.preview ||
               !series.value ||
-              Boolean(preview && !draftSelectionsComplete(preview, choices))
+              invalidCarrier ||
+              Boolean(
+                preview &&
+                !draftSelectionsComplete(preview, {
+                  ...choices,
+                  transporter: carrier,
+                }),
+              )
             }
             onClick={() =>
               onConfirm?.({
                 ...choices,
+                transporter: carrier,
+                transporterAuto:
+                  managed && !managed.manual && carrier ? true : undefined,
                 shipFrom: shipFrom?.value,
                 shipFromRevision: shipFrom?.preview?.revision,
                 seriesRevision: series?.preview?.revision,
