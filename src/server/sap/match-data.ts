@@ -1,3 +1,5 @@
+import { shipFromEvidence } from "./ship-from";
+import type { SapSupplierRow } from "./service-layer";
 import { singleReceiptItem } from "@/lib/sap-match/single-receipt";
 import {
   readSapEnvironment,
@@ -432,6 +434,7 @@ export async function computeCaseMatch(params: {
   let vendor: { cardCode: string; cardName: string } | null = null;
   let ambiguous: Array<{ cardCode: string; cardName: string; why: string }> =
     [];
+  let supplierRows: SapSupplierRow[] = [];
   let suppliersRead: number | undefined;
   let supplierIdentification: MatchContext["supplierIdentification"] = null;
   let receiptSearch: MatchContext["receiptSearch"];
@@ -466,6 +469,7 @@ export async function computeCaseMatch(params: {
   if (selectedCardCode) {
     const supplier = await client.getSupplier(selectedCardCode);
     if (supplier) {
+      supplierRows = [supplier];
       vendor = { cardCode: supplier.CardCode, cardName: supplier.CardName };
       supplierIdentification = identify(supplier, "reviewer");
     }
@@ -476,6 +480,7 @@ export async function computeCaseMatch(params: {
   if (linked) {
     const supplier = await client.getSupplier(linked.cardCode);
     if (supplier) {
+      supplierRows = [supplier];
       vendor = { cardCode: supplier.CardCode, cardName: supplier.CardName };
       supplierIdentification = identify(
         supplier,
@@ -489,6 +494,7 @@ export async function computeCaseMatch(params: {
       ? await client.searchSuppliers(invoice.vendorName)
       : [];
     if (targeted.length) {
+      supplierRows = targeted;
       suppliersRead = targeted.length;
       ({ vendor, ambiguous } = resolveVendor(invoice, targeted, (evidence) => {
         supplierIdentification = evidence;
@@ -496,6 +502,7 @@ export async function computeCaseMatch(params: {
     }
     if (!vendor && !ambiguous.length && invoice.vendorGstin) {
       const suppliers = await client.listSuppliers();
+      supplierRows = suppliers;
       suppliersRead = suppliers.length;
       ({ vendor, ambiguous } = resolveVendor(invoice, suppliers, (evidence) => {
         supplierIdentification = evidence;
@@ -536,6 +543,7 @@ export async function computeCaseMatch(params: {
         config,
       );
       if (resolved.vendor) {
+        supplierRows = suppliers;
         vendor = resolved.vendor;
         ambiguous = [];
         supplierIdentification = resolved.identification;
@@ -557,6 +565,7 @@ export async function computeCaseMatch(params: {
   // the entire supplier master. Only fall back to the full name lookup if needed.
   if (!vendor && !ambiguous.length && !invoice.vendorGstin) {
     const suppliers = await client.listSuppliers();
+    supplierRows = suppliers;
     suppliersRead = suppliers.length;
     ({ vendor, ambiguous } = resolveVendor(invoice, suppliers, (evidence) => {
       supplierIdentification = evidence;
@@ -842,7 +851,13 @@ export async function computeCaseMatch(params: {
     why: `Recorded on GRPO ${[...new Set(receipts.filter((receipt) => referenceEntries.has(receipt.docEntry) && receipt.itemCode === itemCode).map((receipt) => receipt.docNum))].join(", ")} with this invoice's exact invoice or e-way bill reference; product confirmation required`,
   }));
 
+  const selectedSupplier = supplierRows.find(
+    (s) => s.CardCode === vendor?.cardCode,
+  );
   const context: MatchContext = {
+    shipFrom: selectedSupplier
+      ? shipFromEvidence(selectedSupplier, receiptDocuments, purchaseOrders)
+      : undefined,
     vendor,
     supplierIdentification,
     receiptSearch,

@@ -65,6 +65,8 @@ export function draftReview(
   expectedPoTotal?: number | null,
 ) {
   const issues: string[] = [];
+  if (payload.ShipFrom && payload.ShipFrom !== saved.ShipFrom)
+    issues.push("Ship From ID");
   if (
     payload.DocDueDate &&
     ["DocDate", "TaxDate", "DocDueDate", "U_TATAINVDT"].some(

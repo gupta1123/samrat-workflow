@@ -10,6 +10,7 @@ import type {
 } from "@/lib/sap-draft-fields";
 import { draftSelectionsComplete } from "@/lib/sap-draft-fields";
 import { SearchSelect } from "@/components/ui/search-select";
+import { ShipFromField, type ShipFromControl } from "./ShipFromField";
 import { PostingFieldGrid } from "./PostingFieldGrid";
 
 const formatWeight = (value: number) =>
@@ -21,6 +22,7 @@ const formatWeight = (value: number) =>
 /** Only fetch SAP field definitions when the user opens the posting review. */
 export function DraftHeaderFields({
   caseId,
+  shipFrom,
   environment = "test",
   confirming = false,
   approveFirst = false,
@@ -30,6 +32,7 @@ export function DraftHeaderFields({
   numberingSeriesRetry = false,
 }: {
   caseId: string;
+  shipFrom?: ShipFromControl;
   environment?: string;
   confirming?: boolean;
   approveFirst?: boolean;
@@ -147,6 +150,9 @@ export function DraftHeaderFields({
               )}
             />
           </div>
+          {confirming && (
+            <ShipFromField control={shipFrom ?? null} disabled={busy} />
+          )}
           {/* Choices are editable only in the explicit creation confirmation. */}
           {confirming ? (
             <div className="grid gap-2 sm:grid-cols-2">
@@ -330,11 +336,19 @@ export function DraftHeaderFields({
               busy ||
               fetching ||
               !preview ||
+              !shipFrom?.preview ||
+              !shipFrom.value ||
               !!error ||
               (showSeries && !choices.numberingSeries) ||
               Boolean(preview && !draftSelectionsComplete(preview, choices))
             }
-            onClick={() => onConfirm?.(choices)}
+            onClick={() =>
+              onConfirm?.({
+                ...choices,
+                shipFrom: shipFrom?.value,
+                shipFromRevision: shipFrom?.preview?.revision,
+              })
+            }
           >
             {busy ? (
               <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />

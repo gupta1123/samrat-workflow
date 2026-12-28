@@ -33,6 +33,7 @@ export function sapDocumentSnapshot(
     "DocType",
     "CardCode",
     "CardName",
+    "ShipFrom",
     "Comments",
     "DocCurrency",
     "DocDate",

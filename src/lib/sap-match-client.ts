@@ -45,6 +45,7 @@ export type SapMatchUnavailable = Shared & {
 };
 
 export type SapMatchAvailable = Shared & {
+  shipFrom?: import("./sap-draft-fields").ShipFromPreview;
   available: true;
   invoice: MatchInvoice;
   rules: MatchRules;

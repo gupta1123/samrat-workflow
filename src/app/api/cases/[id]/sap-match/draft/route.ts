@@ -1,4 +1,9 @@
 import {
+  shipFromPreview,
+  shipFromEvidence,
+  confirmShipFrom,
+} from "@/server/sap/ship-from";
+import {
   selectedWeights,
   type ReceiptWeights,
 } from "@/server/sap/kata-weights";
@@ -123,11 +128,60 @@ async function loadHeader(
 export async function GET(request: Request, context: Context) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
-    const wantSeries = new URL(request.url).searchParams.get("series") === "1";
     const row = await ownedCase(db, user, id);
     const sapEnv = requireActiveSapCase(
       sapCaseOrigin(row.created_at, row.processing_meta),
     );
+    // Legacy matches have no address snapshot. Fetch just the matched bases and supplier on demand.
+    if (new URL(request.url).searchParams.get("shipFrom") === "1") {
+      const job = await readSapMatchJob(db, user, id);
+      const match = job?.result;
+      if (
+        job?.status !== "succeeded" ||
+        !match?.available ||
+        !isSapMatchForEnvironment(match, sapEnv) ||
+        !match.result.payload
+      )
+        throw new ApiError("Refresh the SAP match to load Ship From ID.", 409);
+      const vendor = match.result.payload.cardCode;
+      const bases = match.result.baseDocuments;
+      return withSapServiceLayer(async (client) => {
+        const supplier = await client.getSupplier(vendor);
+        if (!supplier || supplier.CardCode !== vendor)
+          throw new ApiError("Check the supplier in SAP.", 409);
+        const receipts: SapMatchDocument[] = [],
+          orders: SapMatchDocument[] = [];
+        for (const b of bases) {
+          const d = (b.kind === "GRPO"
+            ? await client.getGrpo(b.docEntry)
+            : await client.getPurchaseOrder(
+                b.docEntry,
+              )) as unknown as SapMatchDocument;
+          if (
+            d.DocEntry !== b.docEntry ||
+            d.DocNum !== b.docNum ||
+            d.CardCode !== vendor ||
+            d.Cancelled !== "tNO" ||
+            d.DocumentStatus !== "bost_Open"
+          )
+            throw new ApiError(
+              "The selected document changed. Refresh the SAP match.",
+              409,
+            );
+          (b.kind === "GRPO" ? receipts : orders).push(d);
+        }
+        return {
+          ok: true,
+          shipFrom: shipFromPreview(
+            shipFromEvidence(supplier, receipts, orders),
+            vendor,
+            match.invoice.vendorGstin,
+            bases,
+          ),
+        };
+      }, sapEnv);
+    }
+    const wantSeries = new URL(request.url).searchParams.get("series") === "1";
     const [job, documents, mismatches] = await Promise.all([
       readSapMatchJob(db, user, id),
       db
@@ -520,6 +574,36 @@ export async function POST(request: Request, context: Context) {
           [],
           sapFieldConfig(),
         );
+        const supplier = await client.getSupplier(plan.cardCode);
+        if (!supplier || supplier.CardCode !== plan.cardCode)
+          throw new ApiError("Check the supplier in SAP.", 409);
+        const shipFrom = shipFromPreview(
+          shipFromEvidence(
+            supplier,
+            [...bases]
+              .filter(([key]) => key.startsWith("20:"))
+              .map(([, doc]) => doc),
+            [...bases]
+              .filter(([key]) => key.startsWith("22:"))
+              .map(([, doc]) => doc),
+          ),
+          plan.cardCode,
+          match.invoice.vendorGstin,
+          match.result.baseDocuments,
+        );
+        let address: string;
+        try {
+          address = confirmShipFrom(
+            shipFrom,
+            body?.shipFrom,
+            body?.shipFromRevision,
+          );
+        } catch (error) {
+          throw new ApiError(
+            error instanceof Error ? error.message : "Check Ship From ID.",
+            409,
+          );
+        }
         const header = await loadHeader(
           db,
           client,
@@ -605,6 +689,16 @@ export async function POST(request: Request, context: Context) {
               : undefined,
           });
         Object.assign(payload, header.values);
+        payload.ShipFrom = address;
+        header.preview.fields.push({
+          key: "ShipFrom",
+          label: "Ship From ID",
+          value: address,
+          source:
+            address === shipFrom?.selectedValue
+              ? shipFrom.source
+              : "Reviewer selection",
+        });
         const [grpos, pos] = await Promise.all([
           plan.lines.some((line) => line.baseType === 20)
             ? fetchSapOpenGRPOs(sapEnv, true)

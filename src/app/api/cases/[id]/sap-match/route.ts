@@ -1,3 +1,4 @@
+import { shipFromPreview } from "@/server/sap/ship-from";
 import {
   isSapMatchForEnvironment,
   requireActiveSapCase,
@@ -173,7 +174,17 @@ export async function GET(request: Request, context: Context) {
           context?: unknown;
         };
         void context;
-        return { ...base, ...visible, matchJob };
+        const match = job.result;
+        const shipFrom =
+          match.available && match.result.payload
+            ? shipFromPreview(
+                match.context?.shipFrom,
+                match.result.payload.cardCode,
+                match.invoice.vendorGstin,
+                match.result.baseDocuments,
+              )
+            : undefined;
+        return { ...base, ...visible, matchJob, shipFrom };
       }
       if (job.status === "failed") {
         return {

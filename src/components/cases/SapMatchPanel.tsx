@@ -1,4 +1,9 @@
 "use client";
+import {
+  ShipFromField,
+  useShipFrom,
+  type ShipFromControl,
+} from "./sap-match/ShipFromField";
 import { createPortal } from "react-dom";
 import { updateCaseDecision } from "@/lib/case-persistence";
 import type { QuickReviewControls } from "./CaseQuickView";
@@ -186,6 +191,14 @@ export function SapMatchPanel({
   matchFinished.current = onMatchFinished;
 
   const preview = !!quick;
+  const shipFrom = useShipFrom(
+    caseId,
+    data,
+    variant === "full" &&
+      !data?.draftDetails &&
+      !data?.postedDetails &&
+      data?.caseStatus !== "rejected",
+  );
   const [localDecision, setLocalDecision] = useState<
     "accepted" | "rejected" | null
   >(null);
@@ -599,6 +612,7 @@ export function SapMatchPanel({
             )}
             {confirmingDraft && canDraft ? (
               <DraftHeaderFields
+                shipFrom={shipFrom}
                 caseId={caseId}
                 confirming
                 approveFirst={pending}
@@ -784,6 +798,7 @@ export function SapMatchPanel({
       <Matched
         caseId={caseId}
         variant={variant}
+        shipFrom={shipFrom}
         hideActions={preview}
         data={data}
         ap={ap}
@@ -849,6 +864,7 @@ export function SapMatchPanel({
 }
 
 function Matched({
+  shipFrom,
   hideActions = false,
   caseId,
   variant,
@@ -879,6 +895,7 @@ function Matched({
   caseId: string;
   variant: "full" | "sidebar";
   hideActions?: boolean;
+  shipFrom?: ShipFromControl;
   data: SapMatchAvailable;
   ap: { status: string; sap_docnum: string | null } | undefined;
   busy: boolean;
@@ -1110,6 +1127,7 @@ function Matched({
         ) : result.status === "ready" ? (
           confirmingDraft ? (
             <DraftHeaderFields
+              shipFrom={shipFrom}
               caseId={caseId}
               confirming
               environment={data.sapEnv}
@@ -1190,6 +1208,12 @@ function Matched({
         onRefresh={onRefresh}
       />
 
+      {!locked && !confirmingDraft && (
+        <ShipFromField
+          control={shipFrom ?? null}
+          disabled={busy || creating || validationRequired}
+        />
+      )}
       {heldByIssues && onOpenIssues ? (
         <button
           type="button"

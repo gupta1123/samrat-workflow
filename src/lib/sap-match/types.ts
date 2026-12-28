@@ -239,6 +239,7 @@ export type ExistingSapInvoice = {
 };
 
 export type MatchContext = {
+  shipFrom?: import("../sap-draft-fields").ShipFromEvidence;
   vendor: { cardCode: string; cardName: string } | null;
   supplierIdentification?: SupplierIdentification | null;
   receiptSearch?: ReceiptSearch;

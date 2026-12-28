@@ -3,7 +3,29 @@ export type KataReview = {
   label: string;
   options: Array<{ value: number; source: string }>;
 };
+export type ShipFromOption = { value: string; gstin: string };
+export type ShipFromEvidence = {
+  vendor: string;
+  options: ShipFromOption[];
+  bases: Array<{
+    kind: "GRPO" | "PO";
+    docEntry: number;
+    docNum: number;
+    value: string;
+  }>;
+};
+export type ShipFromPreview = {
+  revision: string;
+  options: ShipFromOption[];
+  source: string;
+  original: string;
+  gstin: string;
+  reason: string;
+  selectedValue: string;
+};
 export type DraftFieldChoices = {
+  shipFrom?: string;
+  shipFromRevision?: string;
   weightRevision?: string;
   weights?: Partial<Record<KataReview["key"], number>>;
   materialForm?: string;

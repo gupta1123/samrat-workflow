@@ -66,7 +66,11 @@ type SapItemInventoryState = {
 export type SapSupplierRow = {
   CardCode: string;
   CardName: string;
-  BPAddresses?: Array<{ GSTIN?: string | null }>;
+  BPAddresses?: Array<{
+    GSTIN?: string | null;
+    AddressName?: string | null;
+    AddressType?: string | null;
+  }>;
 };
 export type SapItemRow = {
   ItemCode: string;

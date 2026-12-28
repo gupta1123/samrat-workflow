@@ -178,6 +178,12 @@ export function SavedPostingPreview({
       source: "SAP",
     },
     {
+      key: "ShipFrom",
+      label: "Ship From ID",
+      value: scalar(document.ShipFrom) ?? "Unavailable",
+      source: "SAP",
+    },
+    {
       key: "NumAtCard",
       label: "Vendor Ref. No.",
       value: scalar(document.NumAtCard) ?? details.invoiceNumber,
