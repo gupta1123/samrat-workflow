@@ -31,6 +31,7 @@ export type DraftFieldChoices = {
   materialForm?: string;
   transporter?: string;
   numberingSeries?: number;
+  seriesRevision?: string;
 };
 
 export type DraftHeaderPreview = {

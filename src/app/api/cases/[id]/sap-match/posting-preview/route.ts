@@ -54,16 +54,25 @@ export async function GET(
         409,
       );
     try {
-      const document = await withSapServiceLayer((client) =>
-        draft ? client.getDraft(entry) : client.getPurchaseInvoice(entry),
-      );
-      assertSapPostingIdentity(document, {
-        entry,
-        vendor: details.vendorCode,
-        invoice: details.invoiceNumber,
-        draft,
-      });
-      return { ok: true, snapshot: sapDocumentSnapshot(document) };
+      return await withSapServiceLayer(async (client) => {
+        const document = draft
+          ? await client.getDraft(entry)
+          : await client.getPurchaseInvoice(entry);
+        assertSapPostingIdentity(document, {
+          entry,
+          vendor: details.vendorCode!,
+          invoice: details.invoiceNumber!,
+          draft,
+        });
+        const snapshot = sapDocumentSnapshot(document);
+        const code = snapshot.document.Series;
+        if (typeof code === "number" && code > 0) {
+          // Older saved invoices may use a closed series. Show its real name when available.
+          const name = await client.getSeriesName(code).catch(() => null);
+          if (name) snapshot.document.SeriesName = name;
+        }
+        return { ok: true, snapshot };
+      }, sapEnv);
     } catch (error) {
       throw new ApiError(
         error instanceof Error

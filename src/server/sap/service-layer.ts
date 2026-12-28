@@ -251,6 +251,11 @@ export async function withSapServiceLayer<T>(
       branchId: number | null | undefined,
       baseSeries: number | undefined,
     ) => Promise<number | null>;
+    getGstApSeriesCatalog: () => Promise<{
+      series: SapNumberingSeries[];
+      periods: SapSeriesPeriod[];
+    }>;
+    getSeriesName: (code: number) => Promise<string | null>;
     listGstApInvoiceSeries: (
       postingDate: string,
       branchId?: number | null,
@@ -408,6 +413,54 @@ export async function withSapServiceLayer<T>(
       seenDocEntries.add(document.DocEntry);
       return true;
     });
+  }
+
+  async function getGstApSeriesCatalog() {
+    const [configured, categories] = await Promise.all([
+      request("/SeriesService_GetDocumentSeries", {
+        method: "POST",
+        body: JSON.stringify({
+          DocumentTypeParams: { Document: "18", DocumentSubType: "GA" },
+        }),
+      }),
+      request("/CompanyService_GetPeriods", { method: "POST", body: "{}" }),
+    ]);
+    const ids = Array.isArray(categories.body.value)
+      ? (categories.body.value as Array<{ AbsoluteEntry?: number }>)
+      : [];
+    if (!ids.length || ids.some((row) => !Number.isInteger(row.AbsoluteEntry)))
+      throw new Error(
+        "SAP posting-period configuration could not be read. Contact your SAP administrator.",
+      );
+    const periods: SapSeriesPeriod[] = [];
+    // Bound concurrent reads to avoid flooding SAP in companies with many years.
+    for (let offset = 0; offset < ids.length; offset += 4) {
+      periods.push(
+        ...(
+          await Promise.all(
+            ids.slice(offset, offset + 4).map(async (row) => {
+              const { body } = await request(
+                "/CompanyService_GetFinancePeriods",
+                {
+                  method: "POST",
+                  body: JSON.stringify({
+                    PeriodCategoryParams: {
+                      AbsoluteEntry: row.AbsoluteEntry,
+                    },
+                  }),
+                },
+              );
+              if (!Array.isArray(body.value))
+                throw new Error(
+                  "SAP did not return posting-period dates. Contact your SAP administrator.",
+                );
+              return body.value as SapSeriesPeriod[];
+            }),
+          )
+        ).flat(),
+      );
+    }
+    return { series: seriesRows(configured.body), periods };
   }
 
   try {
@@ -642,60 +695,17 @@ export async function withSapServiceLayer<T>(
         const dates = rows.map((row) => row.DocDate ?? "").filter(Boolean);
         return [...new Set(dates)];
       },
+      async getSeriesName(code) {
+        const { body } = await request("/SeriesService_GetSeries", {
+          method: "POST",
+          body: JSON.stringify({ SeriesParams: { Series: code } }),
+        });
+        return seriesRows(body).find((s) => s.Series === code)?.Name ?? null;
+      },
+      getGstApSeriesCatalog,
       async listGstApInvoiceSeries(postingDate, branchId) {
-        const [configured, categories] = await Promise.all([
-          request("/SeriesService_GetDocumentSeries", {
-            method: "POST",
-            body: JSON.stringify({
-              DocumentTypeParams: { Document: "18", DocumentSubType: "GA" },
-            }),
-          }),
-          request("/CompanyService_GetPeriods", { method: "POST", body: "{}" }),
-        ]);
-        const ids = Array.isArray(categories.body.value)
-          ? (categories.body.value as Array<{ AbsoluteEntry?: number }>)
-          : [];
-        if (
-          !ids.length ||
-          ids.some((row) => !Number.isInteger(row.AbsoluteEntry))
-        )
-          throw new Error(
-            "SAP posting-period configuration could not be read. Contact your SAP administrator.",
-          );
-        const periods: SapSeriesPeriod[] = [];
-        // Bound concurrent reads to avoid flooding SAP in companies with many years.
-        for (let offset = 0; offset < ids.length; offset += 4) {
-          periods.push(
-            ...(
-              await Promise.all(
-                ids.slice(offset, offset + 4).map(async (row) => {
-                  const { body } = await request(
-                    "/CompanyService_GetFinancePeriods",
-                    {
-                      method: "POST",
-                      body: JSON.stringify({
-                        PeriodCategoryParams: {
-                          AbsoluteEntry: row.AbsoluteEntry,
-                        },
-                      }),
-                    },
-                  );
-                  if (!Array.isArray(body.value))
-                    throw new Error(
-                      "SAP did not return posting-period dates. Contact your SAP administrator.",
-                    );
-                  return body.value as SapSeriesPeriod[];
-                }),
-              )
-            ).flat(),
-          );
-        }
-        return availableGstApSeries(
-          seriesRows(configured.body),
-          periods,
-          postingDate,
-          branchId,
-        );
+        const { series, periods } = await getGstApSeriesCatalog();
+        return availableGstApSeries(series, periods, postingDate, branchId);
       },
       async resolveGstApInvoiceSeries(postingDate, branchId, baseSeries) {
         let periodIndicator: string | null = null;

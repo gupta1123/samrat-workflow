@@ -1,9 +1,10 @@
 "use client";
+import { useShipFrom, type ShipFromControl } from "./sap-match/ShipFromField";
 import {
-  ShipFromField,
-  useShipFrom,
-  type ShipFromControl,
-} from "./sap-match/ShipFromField";
+  DraftLocationFields,
+  useInvoiceSeries,
+  type SeriesControl,
+} from "./sap-match/InvoiceSeriesField";
 import { createPortal } from "react-dom";
 import { updateCaseDecision } from "@/lib/case-persistence";
 import type { QuickReviewControls } from "./CaseQuickView";
@@ -177,7 +178,6 @@ export function SapMatchPanel({
   const [draftMessage, setDraftMessage] = useState<{
     text: string;
     failed: boolean;
-    numberingSeriesRequired?: boolean;
   } | null>(null);
   const [showPassed, setShowPassed] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<MatchUpdate | null>(null);
@@ -199,6 +199,7 @@ export function SapMatchPanel({
       !data?.postedDetails &&
       data?.caseStatus !== "rejected",
   );
+  const series = useInvoiceSeries(caseId, data, !!shipFrom);
   const [localDecision, setLocalDecision] = useState<
     "accepted" | "rejected" | null
   >(null);
@@ -390,8 +391,8 @@ export function SapMatchPanel({
       setDraftMessage({
         text: result.message,
         failed: !result.ok || result.reviewRequired,
-        numberingSeriesRequired: result.numberingSeriesRequired,
       });
+      if (result.numberingSeriesRequired) series?.reload(true);
       setConfirmingDraft(!result.ok);
       if (result.ok && quick) {
         setDraftSaved(true);
@@ -617,7 +618,7 @@ export function SapMatchPanel({
                 confirming
                 approveFirst={pending}
                 environment={data.sapEnv}
-                numberingSeriesRetry={draftMessage?.numberingSeriesRequired}
+                series={series}
                 busy={creating || busy}
                 onCancel={() => setConfirmingDraft(false)}
                 onConfirm={(choices) => void createDraft(choices, pending)}
@@ -799,6 +800,7 @@ export function SapMatchPanel({
         caseId={caseId}
         variant={variant}
         shipFrom={shipFrom}
+        series={series}
         hideActions={preview}
         data={data}
         ap={ap}
@@ -865,6 +867,7 @@ export function SapMatchPanel({
 
 function Matched({
   shipFrom,
+  series,
   hideActions = false,
   caseId,
   variant,
@@ -896,6 +899,7 @@ function Matched({
   variant: "full" | "sidebar";
   hideActions?: boolean;
   shipFrom?: ShipFromControl;
+  series?: SeriesControl;
   data: SapMatchAvailable;
   ap: { status: string; sap_docnum: string | null } | undefined;
   busy: boolean;
@@ -910,7 +914,6 @@ function Matched({
   draftMessage: {
     text: string;
     failed: boolean;
-    numberingSeriesRequired?: boolean;
   } | null;
   showPassed: boolean;
   onTogglePassed: () => void;
@@ -1131,7 +1134,7 @@ function Matched({
               caseId={caseId}
               confirming
               environment={data.sapEnv}
-              numberingSeriesRetry={draftMessage?.numberingSeriesRequired}
+              series={series}
               busy={creating || busy || validationRequired}
               onConfirm={onCreateDraft}
               onCancel={() => onConfirmDraft(false)}
@@ -1209,8 +1212,9 @@ function Matched({
       />
 
       {!locked && !confirmingDraft && (
-        <ShipFromField
-          control={shipFrom ?? null}
+        <DraftLocationFields
+          shipFrom={shipFrom}
+          series={series}
           disabled={busy || creating || validationRequired}
         />
       )}

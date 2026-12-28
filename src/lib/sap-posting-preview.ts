@@ -34,6 +34,8 @@ export function sapDocumentSnapshot(
     "CardCode",
     "CardName",
     "ShipFrom",
+    "Series",
+    "SeriesName",
     "Comments",
     "DocCurrency",
     "DocDate",

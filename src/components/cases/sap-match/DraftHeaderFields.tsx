@@ -10,7 +10,8 @@ import type {
 } from "@/lib/sap-draft-fields";
 import { draftSelectionsComplete } from "@/lib/sap-draft-fields";
 import { SearchSelect } from "@/components/ui/search-select";
-import { ShipFromField, type ShipFromControl } from "./ShipFromField";
+import { DraftLocationFields, type SeriesControl } from "./InvoiceSeriesField";
+import type { ShipFromControl } from "./ShipFromField";
 import { PostingFieldGrid } from "./PostingFieldGrid";
 
 const formatWeight = (value: number) =>
@@ -29,7 +30,7 @@ export function DraftHeaderFields({
   busy = false,
   onConfirm,
   onCancel,
-  numberingSeriesRetry = false,
+  series,
 }: {
   caseId: string;
   shipFrom?: ShipFromControl;
@@ -39,18 +40,14 @@ export function DraftHeaderFields({
   busy?: boolean;
   onConfirm?: (choices: DraftFieldChoices) => void;
   onCancel?: () => void;
-  numberingSeriesRetry?: boolean;
+  series?: SeriesControl;
 }) {
   const [preview, setPreview] = useState<DraftHeaderPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [choices, setChoices] = useState<DraftFieldChoices>({});
-  const [showSeries, setShowSeries] = useState(numberingSeriesRetry);
   const [fetching, setFetching] = useState(true);
   const [retryVersion, setRetryVersion] = useState(0);
   const initializedCase = useRef<string | null>(null);
-  useEffect(() => {
-    if (numberingSeriesRetry) setShowSeries(true);
-  }, [numberingSeriesRetry]);
   useEffect(() => {
     let active = true;
     setError(null);
@@ -59,7 +56,7 @@ export function DraftHeaderFields({
       setPreview(null);
       setChoices({});
     }
-    fetchDraftHeaderPreview(caseId, showSeries)
+    fetchDraftHeaderPreview(caseId)
       .then((value) => {
         if (!active) return;
         setPreview(value);
@@ -95,7 +92,7 @@ export function DraftHeaderFields({
     return () => {
       active = false;
     };
-  }, [caseId, showSeries, retryVersion]);
+  }, [caseId, retryVersion]);
   return (
     <div className="space-y-2 text-[11px] text-[#3d3530]">
       {error ? (
@@ -151,7 +148,11 @@ export function DraftHeaderFields({
             />
           </div>
           {confirming && (
-            <ShipFromField control={shipFrom ?? null} disabled={busy} />
+            <DraftLocationFields
+              shipFrom={shipFrom}
+              series={series}
+              disabled={busy}
+            />
           )}
           {/* Choices are editable only in the explicit creation confirmation. */}
           {confirming ? (
@@ -271,60 +272,6 @@ export function DraftHeaderFields({
               {warning}
             </p>
           ))}
-          {confirming ? (
-            showSeries ? (
-              <div className="space-y-1 rounded-lg border border-[#e0d8cc] bg-[#faf8f4] p-3">
-                <label
-                  htmlFor={`series-${caseId}`}
-                  className="block font-medium"
-                >
-                  SAP numbering series
-                </label>
-                <select
-                  id={`series-${caseId}`}
-                  disabled={busy}
-                  className="w-full rounded-md border border-[#e0d8cc] bg-white p-2"
-                  value={choices.numberingSeries ?? ""}
-                  onChange={(event) =>
-                    setChoices((current) => ({
-                      ...current,
-                      numberingSeries: event.target.value
-                        ? Number(event.target.value)
-                        : undefined,
-                    }))
-                  }
-                >
-                  <option value="">Choose a SAP series…</option>
-                  {preview.numberingSeries?.options.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[#6b5d50]">
-                  SAP series for posting date{" "}
-                  {preview.numberingSeries?.postingDate}. No series is selected
-                  automatically. SAP validates posting permissions and period
-                  status when you confirm.
-                </p>
-                {!preview.numberingSeries?.options.length ? (
-                  <p className="text-[#b91c1c]">
-                    No available series returned for this date and branch.
-                    Contact your SAP administrator.
-                  </p>
-                ) : null}
-              </div>
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                className="text-[#6b4a33] underline"
-                onClick={() => setShowSeries(true)}
-              >
-                Choose a different SAP numbering series
-              </button>
-            )
-          ) : null}
         </>
       )}
       {confirming ? (
@@ -339,7 +286,8 @@ export function DraftHeaderFields({
               !shipFrom?.preview ||
               !shipFrom.value ||
               !!error ||
-              (showSeries && !choices.numberingSeries) ||
+              !series?.preview ||
+              !series.value ||
               Boolean(preview && !draftSelectionsComplete(preview, choices))
             }
             onClick={() =>
@@ -347,6 +295,8 @@ export function DraftHeaderFields({
                 ...choices,
                 shipFrom: shipFrom?.value,
                 shipFromRevision: shipFrom?.preview?.revision,
+                seriesRevision: series?.preview?.revision,
+                numberingSeries: series?.override,
               })
             }
           >

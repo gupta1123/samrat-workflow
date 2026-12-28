@@ -36,11 +36,14 @@ import {
 } from "@/server/sap/config";
 import {
   readSapCache,
-  SAP_SERIES_CACHE_TTL_MS,
   SAP_UDF_CACHE_TTL_MS,
   writeSapCache,
 } from "@/server/sap/read-cache";
-import { indianFinancialYear } from "@/server/sap/numbering-series";
+import {
+  checkSeriesRevision,
+  readInvoiceSeries,
+  readSeriesOptions,
+} from "@/server/sap/invoice-series";
 import { invoiceCurrencyMatchesSap } from "@/server/sap/currency";
 import { fetchSapOpenGRPOs, fetchSapOpenPOs } from "@/server/sap/client";
 import { openDocumentDraftFields } from "@/server/sap/open-document-draft-fields";
@@ -132,8 +135,11 @@ export async function GET(request: Request, context: Context) {
     const sapEnv = requireActiveSapCase(
       sapCaseOrigin(row.created_at, row.processing_meta),
     );
-    // Legacy matches have no address snapshot. Fetch just the matched bases and supplier on demand.
-    if (new URL(request.url).searchParams.get("shipFrom") === "1") {
+    const params = new URL(request.url).searchParams;
+    const seriesPreview = params.get("seriesPreview") === "1";
+    const fresh = params.get("fresh") === "1";
+    const onlyOptions = params.get("seriesOptions") === "1";
+    if (seriesPreview || onlyOptions || params.get("shipFrom") === "1") {
       const job = await readSapMatchJob(db, user, id);
       const match = job?.result;
       if (
@@ -142,7 +148,54 @@ export async function GET(request: Request, context: Context) {
         !isSapMatchForEnvironment(match, sapEnv) ||
         !match.result.payload
       )
-        throw new ApiError("Refresh the SAP match to load Ship From ID.", 409);
+        throw new ApiError(
+          "Refresh the SAP match before reviewing the draft.",
+          409,
+        );
+      if (onlyOptions) {
+        const base = match.result.baseDocuments[0];
+        if (!base)
+          throw new ApiError("Match a receipt or purchase order first.", 409);
+        const { company } = readSapServiceConnection(sapEnv);
+        const options = await readSeriesOptions(
+          db,
+          sapEnv,
+          company,
+          match.result.payload.docDate,
+          base,
+          fresh,
+        );
+        return { ok: true, options };
+      }
+      if (seriesPreview) {
+        const { company } = readSapServiceConnection(sapEnv);
+        try {
+          return {
+            ok: true,
+            series: await readInvoiceSeries(
+              db,
+              sapEnv,
+              company,
+              match.result.payload,
+              fresh,
+            ),
+          };
+        } catch (error) {
+          if (error instanceof MatchDraftError) {
+            throw new ApiError(
+              error.message.includes("different invoice series")
+                ? "These documents use different invoice series. Review the selected documents."
+                : "Check the selected documents and their series in SAP, then try again.",
+              409,
+            );
+          }
+          throw new ApiError(
+            "Couldn’t load the invoice series. Please try again.",
+            502,
+          );
+        }
+      }
+      // Legacy matches have no address snapshot.
       const vendor = match.result.payload.cardCode;
       const bases = match.result.baseDocuments;
       return withSapServiceLayer(async (client) => {
@@ -181,7 +234,7 @@ export async function GET(request: Request, context: Context) {
         };
       }, sapEnv);
     }
-    const wantSeries = new URL(request.url).searchParams.get("series") === "1";
+    const wantSeries = params.get("series") === "1";
     const [job, documents, mismatches] = await Promise.all([
       readSapMatchJob(db, user, id),
       db
@@ -212,29 +265,12 @@ export async function GET(request: Request, context: Context) {
     const { company } = readSapServiceConnection(sapEnv);
     const udfCacheKey = `udf:OPCH:${DRAFT_FIELD_NAMES.join(",")}`;
     const postingDate = match.result.payload!.docDate;
-    const knownBranchId = match.branch?.bplId ?? null;
-    const seriesCacheKey =
-      wantSeries && knownBranchId !== null
-        ? `series:ap-invoice:${indianFinancialYear(postingDate)}:${knownBranchId}`
-        : null;
-
-    const [cachedUdfs, cachedSeries] = await Promise.all([
-      readSapCache<Record<string, unknown>[]>(db, {
-        key: udfCacheKey,
-        environment: sapEnv,
-        company,
-      }),
-      seriesCacheKey
-        ? readSapCache<Array<{ value: string; label: string }>>(db, {
-            key: seriesCacheKey,
-            environment: sapEnv,
-            company,
-          })
-        : Promise.resolve(null),
-    ]);
-
+    const cachedUdfs = await readSapCache<Record<string, unknown>[]>(db, {
+      key: udfCacheKey,
+      environment: sapEnv,
+      company,
+    });
     let metadata = cachedUdfs?.payload ?? null;
-    let seriesOptions = cachedSeries?.payload ?? null;
     const plan = match.result.payload!;
     const selected = match.result.baseDocuments.filter(
       (b) => b.kind === "GRPO",
@@ -243,8 +279,7 @@ export async function GET(request: Request, context: Context) {
     const missing = selected.filter(
       (b) => !receipts.some((r) => r.docEntry === b.docEntry && r.kata),
     );
-    const needsSapCall =
-      missing.length > 0 || !metadata || (wantSeries && !seriesOptions);
+    const needsSapCall = missing.length > 0 || !metadata;
 
     if (needsSapCall) {
       await withSapServiceLayer(async (client) => {
@@ -280,32 +315,6 @@ export async function GET(request: Request, context: Context) {
             ttlMs: SAP_UDF_CACHE_TTL_MS,
           });
         }
-        if (wantSeries && !seriesOptions) {
-          const base = match.result.baseDocuments[0];
-          if (!base)
-            throw new ApiError(
-              "Match a SAP base document before choosing its numbering series.",
-              409,
-            );
-          const document =
-            base.kind === "GRPO"
-              ? await client.getGrpo(base.docEntry)
-              : await client.getPurchaseOrder(base.docEntry);
-          const branchId = document.BPL_IDAssignedToInvoice ?? null;
-          seriesOptions = await client.listGstApInvoiceSeries(
-            postingDate,
-            branchId,
-          );
-          if (branchId !== null) {
-            await writeSapCache(db, {
-              key: `series:ap-invoice:${indianFinancialYear(postingDate)}:${branchId}`,
-              environment: sapEnv,
-              company,
-              payload: seriesOptions,
-              ttlMs: SAP_SERIES_CACHE_TTL_MS,
-            });
-          }
-        }
       }, sapEnv);
     }
 
@@ -339,7 +348,14 @@ export async function GET(request: Request, context: Context) {
       }
       preview.numberingSeries = {
         postingDate,
-        options: seriesOptions ?? [],
+        options: await readSeriesOptions(
+          db,
+          sapEnv,
+          company,
+          postingDate,
+          match.result.baseDocuments[0],
+          fresh,
+        ),
       };
     }
     return { ok: true, preview };
@@ -708,9 +724,15 @@ export async function POST(request: Request, context: Context) {
             : Promise.resolve([]),
         ]);
         const entries = new Map<number, number>();
+        const openFields = openDocumentDraftFields(
+          plan,
+          { grpos, pos },
+          entries,
+        );
+        checkSeriesRevision(plan, openFields.Series, body?.seriesRevision);
         Object.assign(
           payload,
-          openDocumentDraftFields(plan, { grpos, pos }, entries),
+          openFields,
           receiptInvoiceFields(plan, match.invoice, currency),
         );
         Object.assign(

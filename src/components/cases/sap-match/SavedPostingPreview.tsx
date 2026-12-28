@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ChevronDown, Loader2 } from "lucide-react";
+import { seriesLabel } from "@/lib/invoice-series";
 import { apiFetch } from "@/lib/api-client";
 import type { PostedSapDetails } from "@/lib/sap-posted-details";
 import {
@@ -181,6 +182,15 @@ export function SavedPostingPreview({
       key: "ShipFrom",
       label: "Ship From ID",
       value: scalar(document.ShipFrom) ?? "Unavailable",
+      source: "SAP",
+    },
+    {
+      key: "Series",
+      label: "Series",
+      value:
+        typeof document.SeriesName === "string" && document.SeriesName
+          ? seriesLabel(document.SeriesName)
+          : (scalar(document.Series) ?? "Unavailable"),
       source: "SAP",
     },
     {

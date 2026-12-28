@@ -65,6 +65,14 @@ export function draftReview(
   expectedPoTotal?: number | null,
 ) {
   const issues: string[] = [];
+  // Check a returned series, or flag a saved SAP document that lacks one.
+  // A partial reply with neither a document ID nor a series is not a comparison.
+  if (
+    typeof payload.Series === "number" &&
+    (saved.DocEntry != null || saved.Series != null) &&
+    payload.Series !== Number(saved.Series)
+  )
+    issues.push("invoice series");
   if (payload.ShipFrom && payload.ShipFrom !== saved.ShipFrom)
     issues.push("Ship From ID");
   if (
