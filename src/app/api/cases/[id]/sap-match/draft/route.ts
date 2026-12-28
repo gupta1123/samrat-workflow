@@ -595,7 +595,10 @@ export async function POST(request: Request, context: Context) {
           [],
           sapFieldConfig(),
         );
-        const supplier = await client.getSupplier(plan.cardCode);
+        const supplier = await client.getSupplier(plan.cardCode, {
+          includeWithholding:
+            tataReceipt(plan) && (plan.freightExpense ?? 0) > 0,
+        });
         if (!supplier || supplier.CardCode !== plan.cardCode)
           throw new ApiError("Check the supplier in SAP.", 409);
         const shipFrom = shipFromPreview(
@@ -700,6 +703,7 @@ export async function POST(request: Request, context: Context) {
             caseId: id,
             plan,
             bases,
+            supplier,
             freightExpenseCode: freightExpenseCode(),
             invoiceRates: match.invoice.lines.map((line) => line.rate),
             invoiceLines: match.invoice.lines,

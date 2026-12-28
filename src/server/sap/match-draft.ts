@@ -4,8 +4,9 @@ import type { SapEnvironment } from "./config";
 // The payload builder is pure; the creator takes the Service Layer client.
 
 import type { MatchInvoiceLine, PlannedPayload } from "@/lib/sap-match/types";
+import { tataReceipt } from "@/lib/sap-match/draft-policy";
 import { sapTestPostingDateCandidates } from "./dates";
-import type { SapMatchDocument } from "./service-layer";
+import type { SapMatchDocument, SapSupplierRow } from "./service-layer";
 import { serviceOpenBalance } from "@/lib/sap-service-balance";
 
 export class MatchDraftError extends Error {
@@ -226,6 +227,10 @@ export function buildMatchedDraftPayload(params: {
   caseId: string;
   plan: PlannedPayload;
   bases: Map<string, BaseDocument>;
+  supplier?: Pick<
+    SapSupplierRow,
+    "CardCode" | "SubjectToWithholdingTax" | "WTCode"
+  >;
   freightExpenseCode: number | null;
   invoiceRates?: Array<number | null>;
   invoiceLines?: MatchInvoiceLine[];
@@ -395,11 +400,28 @@ export function buildMatchedDraftPayload(params: {
     const taxCode = record(
       lineOf(bases.get(`${first.baseType}:${first.baseEntry}`), first.baseLine),
     ).TaxCode;
+    // SAP defaults freight to No even when the goods are liable. Only opt in
+    // for the verified Tata purchase rule. SAP owns the rate, base and rounding.
+    const withholdFreight =
+      currency === "INR" &&
+      plan.freightExcluded === 0 &&
+      tataReceipt(plan) &&
+      params.supplier?.CardCode === plan.cardCode &&
+      params.supplier.SubjectToWithholdingTax === "boYES" &&
+      params.supplier.WTCode === "194Q" &&
+      plan.lines.every((line) => {
+        const receipt = bases.get(`20:${line.baseEntry}`);
+        return (
+          receipt?.DocType === "dDocument_Items" &&
+          lineOf(receipt, line.baseLine)?.WTLiable === "tYES"
+        );
+      });
     payload.DocumentAdditionalExpenses = [
       {
         ExpenseCode: params.freightExpenseCode,
         LineTotal: plan.freightExpense,
         ...(typeof taxCode === "string" && taxCode ? { TaxCode: taxCode } : {}),
+        ...(withholdFreight ? { WTLiable: "tYES" } : {}),
       },
     ];
   }

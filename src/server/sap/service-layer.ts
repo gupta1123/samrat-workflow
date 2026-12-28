@@ -66,6 +66,8 @@ type SapItemInventoryState = {
 export type SapSupplierRow = {
   CardCode: string;
   CardName: string;
+  SubjectToWithholdingTax?: string | null;
+  WTCode?: string | null;
   BPAddresses?: Array<{
     GSTIN?: string | null;
     AddressName?: string | null;
@@ -188,7 +190,10 @@ export async function withSapServiceLayer<T>(
     findDraft: (comment: string) => Promise<SapDraftResponse | null>;
     listSuppliers: () => Promise<SapSupplierRow[]>;
     searchSuppliers: (query: string) => Promise<SapSupplierRow[]>;
-    getSupplier: (cardCode: string) => Promise<SapSupplierRow | null>;
+    getSupplier: (
+      cardCode: string,
+      options?: { includeWithholding: boolean },
+    ) => Promise<SapSupplierRow | null>;
     listBusinessPartnersPage: (
       query: BusinessPartnerQuery,
     ) => Promise<Record<string, unknown>[]>;
@@ -876,9 +881,12 @@ export async function withSapServiceLayer<T>(
           25,
         );
       },
-      async getSupplier(cardCode) {
+      async getSupplier(cardCode, options) {
+        const withholding = options?.includeWithholding
+          ? ",SubjectToWithholdingTax,WTCode"
+          : "";
         const rows = await collectionOnce<SapSupplierRow>(
-          `/BusinessPartners?$select=CardCode,CardName,BPAddresses&$filter=${encodeURIComponent(`CardCode eq '${cardCode.replaceAll("'", "''")}' and CardType eq 'cSupplier'`)}`,
+          `/BusinessPartners?$select=CardCode,CardName,BPAddresses${withholding}&$filter=${encodeURIComponent(`CardCode eq '${cardCode.replaceAll("'", "''")}' and CardType eq 'cSupplier'`)}`,
           1,
         );
         return rows[0] ?? null;

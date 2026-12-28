@@ -58,6 +58,42 @@ export function receiptInvoiceFields(
   };
 }
 
+// Net payable plus withholding can balance even if SAP omitted freight from
+// the tax base. Verify the saved charge and the gross 194Q row independently.
+function freightWithholdingMatches(
+  payload: Record<string, unknown>,
+  saved: Record<string, unknown>,
+) {
+  const charges = payload.DocumentAdditionalExpenses;
+  const requested =
+    Array.isArray(charges) && charges.find((row) => row?.WTLiable === "tYES");
+  if (!requested) return true;
+
+  const expenses = saved.DocumentAdditionalExpenses;
+  const taxes = saved.WithholdingTaxDataCollection;
+  if (!Array.isArray(expenses) || !Array.isArray(taxes)) return false;
+  const freight = expenses.filter(
+    (row) => row?.ExpenseCode === requested.ExpenseCode,
+  );
+  const rows = taxes.filter((row) => row?.WTCode === "194Q");
+  const tax = rows[0];
+  return (
+    freight.length === 1 &&
+    freight[0].WTLiable === "tYES" &&
+    typeof freight[0].LineTotal === "number" &&
+    paise(freight[0].LineTotal) === paise(requested.LineTotal) &&
+    rows.length === 1 &&
+    tax.BaseType === "G" &&
+    tax.Rate === 0.1 &&
+    typeof payload.U_DCTL === "number" &&
+    typeof tax.TaxableAmount === "number" &&
+    // SAP can apply the invoice round-off after calculating the gross base.
+    Math.abs(paise(tax.TaxableAmount) - paise(payload.U_DCTL)) <= 100 &&
+    tax.WTAmount === Math.round((tax.TaxableAmount * tax.Rate) / 100) &&
+    withholdingPaise(saved) === paise(tax.WTAmount)
+  );
+}
+
 // A successful create must always be recorded, even when SAP calculated a different amount.
 export function draftReview(
   payload: Record<string, unknown>,
@@ -75,6 +111,8 @@ export function draftReview(
     issues.push("invoice series");
   if (payload.ShipFrom && payload.ShipFrom !== saved.ShipFrom)
     issues.push("Ship From ID");
+  if (!freightWithholdingMatches(payload, saved))
+    issues.push("withholding tax on freight");
   if (
     payload.DocDueDate &&
     ["DocDate", "TaxDate", "DocDueDate", "U_TATAINVDT"].some(

@@ -86,9 +86,12 @@ export function sapDocumentSnapshot(
     ],
     [
       "WithholdingTaxDataCollection",
-      ["WTCode", "Rate", "WTAmount", "TaxableAmount"],
+      ["WTCode", "Rate", "WTAmount", "TaxableAmount", "BaseType"],
     ],
-    ["DocumentAdditionalExpenses", ["ExpenseCode", "LineTotal", "TaxCode"]],
+    [
+      "DocumentAdditionalExpenses",
+      ["ExpenseCode", "LineTotal", "TaxCode", "WTLiable"],
+    ],
   ] as const) {
     if (Array.isArray(source[key]))
       document[key] = source[key].map((row) =>
