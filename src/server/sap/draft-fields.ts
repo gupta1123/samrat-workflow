@@ -68,10 +68,10 @@ const forms = [
   ["ST", "Straight", /\bstraight\b/i],
   ["BT", "Bent", /\bbent\b/i],
   ["CL", "Coil", /\bcoils?\b/i],
-  ["BW", "Binding wire", /\bbinding[\s-]*wire\b/i],
+  ["BW", "Binding wire", /\bbinding[\s-]*wires?\b|\bB\.\s*W\b/i],
   ["CRS", "CRS", /\bCRS\b/i],
-  ["LRPC", "LRPC", /\bLRPC\b/i],
-  ["CAB", "CAB", /\bCAB\b|\bcut\s*(?:and|&)\s*bend\b/i],
+  ["LRPC", "LRPC", /\bL\.?R\.?P\.?C\b/i],
+  ["CAB", "CAB", /\bC\.?A\.?B\b|\bcut[\s-]*(?:and|&)[\s-]*bend\b/i],
 ] as const;
 
 function invoiceForms(
@@ -81,6 +81,8 @@ function invoiceForms(
 ) {
   const candidates: string[] = [];
   const collect = (value: string, header: boolean) => {
+    // Sometimes the product family lands in the form field.
+    if (header && /^T\.?M\.?T\.?$/i.test(value)) return;
     const matches = forms.filter(
       ([code, , pattern]) =>
         (header && identity(value) === code) || pattern.test(value),
@@ -281,15 +283,49 @@ export function buildDraftHeaderFields(input: {
       };
     }
     const mapped = raw.length === 1 ? optionFor(raw[0], allowed) : "";
+    if (name === "MTRFORM" && !input.service) {
+      const automatic = raw.length
+        ? mapped
+        : optionFor("ST", allowed) || optionFor("Straight", allowed);
+      if (
+        input.choices?.materialFormAuto &&
+        (!automatic || selected !== automatic)
+      )
+        throw new Error(
+          "The material form changed. Refresh the SAP match and review the material form again.",
+        );
+      const manual = !!selected && !input.choices?.materialFormAuto;
+      const value = selected || automatic;
+      const source = manual
+        ? "Selected for this draft"
+        : !value
+          ? "Selection required"
+          : raw.length
+            ? "From invoice"
+            : "Default · form not specified on invoice";
+      const notice = value
+        ? undefined
+        : raw.length > 1
+          ? "The invoice shows different material forms. Choose one for this draft."
+          : raw.length
+            ? "The invoice form doesn’t match the SAP list. Choose a material form."
+            : "Straight is unavailable in SAP. Choose a material form.";
+      if (notice) warnings.push(notice);
+      put(name, label, value || null, source);
+      return {
+        selectedValue: value,
+        options: allowed,
+        required,
+        source,
+        notice,
+        defaulted: !!value && !manual && !raw.length,
+      };
+    }
     if (raw.length && !mapped)
       warnings.push(
         `${label} from the PDF ${raw.join(", ")} needs a valid SAP selection.`,
       );
-    const fallback =
-      name === "MTRFORM" && !input.service && !raw.length
-        ? optionFor("ST", allowed) || optionFor("Straight", allowed)
-        : "";
-    const value = selected || mapped || fallback;
+    const value = selected || mapped;
     if (metadata && (required || value))
       put(
         name,
@@ -297,11 +333,9 @@ export function buildDraftHeaderFields(input: {
         value || null,
         selected
           ? "Selected for this draft"
-          : fallback
-            ? "Default · form not specified on invoice"
-            : value
-              ? "Scanned packet"
-              : "Selection required",
+          : value
+            ? "Scanned packet"
+            : "Selection required",
       );
     return { selectedValue: value, options: allowed, required };
   };

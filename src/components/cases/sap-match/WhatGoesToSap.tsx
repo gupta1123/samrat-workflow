@@ -18,7 +18,7 @@ import { SavedPostingCard } from "./SavedPostingPreview";
 // itself: who it is for and its references, the lines, then the totals. The
 // total and the create action sit right below it.
 export function WhatGoesToSap({
-  transporterShown,
+  materialFieldsShown,
   caseId,
   result,
   lines,
@@ -29,7 +29,7 @@ export function WhatGoesToSap({
   actions,
 }: {
   caseId?: string;
-  transporterShown?: boolean;
+  materialFieldsShown?: boolean;
   result: MatchResult;
   lines: LineResult[];
   invoice?: MatchInvoice;
@@ -223,7 +223,7 @@ export function WhatGoesToSap({
                 {caseId && expanded ? (
                   <DraftHeaderFields
                     caseId={caseId}
-                    transporterShown={transporterShown}
+                    materialFieldsShown={materialFieldsShown}
                   />
                 ) : null}
               </div>

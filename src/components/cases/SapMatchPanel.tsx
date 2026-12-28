@@ -71,10 +71,10 @@ import { MatchLineCard } from "./sap-match/MatchLineCard";
 import { NonStockPoTable } from "./sap-match/NonStockPoTable";
 import { VendorLinker } from "./sap-match/VendorLinker";
 import {
-  useDraftTransporter,
-  TransporterPreview,
-  type TransporterControl,
-} from "./sap-match/TransporterField";
+  useMaterialDraftFields,
+  MaterialDraftPreview,
+  type MaterialControls,
+} from "./sap-match/MaterialDraftFields";
 import { WhatGoesToSap } from "./sap-match/WhatGoesToSap";
 import { DraftHeaderFields } from "./sap-match/DraftHeaderFields";
 import {
@@ -210,7 +210,7 @@ export function SapMatchPanel({
       data?.caseStatus !== "rejected",
   );
   const series = useInvoiceSeries(caseId, data, !!shipFrom);
-  const transporter = useDraftTransporter(caseId, data, !!shipFrom);
+  const materials = useMaterialDraftFields(caseId, data, !!shipFrom);
   const [localDecision, setLocalDecision] = useState<
     "accepted" | "rejected" | null
   >(null);
@@ -634,7 +634,7 @@ export function SapMatchPanel({
             )}
             {confirmingDraft && canDraft ? (
               <DraftHeaderFields
-                transporter={transporter}
+                materials={materials}
                 shipFrom={shipFrom}
                 caseId={caseId}
                 confirming
@@ -830,7 +830,7 @@ export function SapMatchPanel({
         variant={variant}
         shipFrom={shipFrom}
         series={series}
-        transporter={transporter}
+        materials={materials}
         hideActions={preview}
         data={data}
         ap={ap}
@@ -896,7 +896,7 @@ export function SapMatchPanel({
 }
 
 function Matched({
-  transporter,
+  materials,
   shipFrom,
   series,
   hideActions = false,
@@ -931,7 +931,7 @@ function Matched({
   hideActions?: boolean;
   shipFrom?: ShipFromControl;
   series?: SeriesControl;
-  transporter?: TransporterControl;
+  materials?: MaterialControls;
   data: SapMatchAvailable;
   ap: { status: string; sap_docnum: string | null } | undefined;
   busy: boolean;
@@ -1162,7 +1162,7 @@ function Matched({
         ) : result.status === "ready" ? (
           confirmingDraft ? (
             <DraftHeaderFields
-              transporter={transporter}
+              materials={materials}
               shipFrom={shipFrom}
               caseId={caseId}
               confirming
@@ -1251,7 +1251,7 @@ function Matched({
           <h3 className="border-b border-[#ece6dc] px-4 py-3 text-[12px] font-semibold text-[#111827]">
             Draft details
           </h3>
-          <div className="grid gap-x-6 gap-y-5 p-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr))] [&_.min-h-8]:min-h-9 [&_select]:h-9 [&_select]:py-0">
+          <div className="grid min-w-0 gap-x-6 gap-y-5 p-4 sm:grid-cols-2 [&_.min-h-8]:min-h-9 [&_select]:h-9 [&_select]:py-0">
             <ShipFromField
               control={shipFrom ?? null}
               disabled={busy || creating || validationRequired}
@@ -1264,11 +1264,11 @@ function Matched({
                 framed={false}
               />
             )}
-            {transporter && (
-              <TransporterPreview
-                key={transporter.revision}
+            {materials && (
+              <MaterialDraftPreview
+                key={materials.revision}
                 caseId={caseId}
-                control={transporter}
+                control={materials}
                 disabled={busy || creating || validationRequired}
                 framed={false}
               />
@@ -1283,11 +1283,11 @@ function Matched({
           disabled={busy || creating || validationRequired}
         />
       )}
-      {!hideActions && !locked && !confirmingDraft && transporter && (
-        <TransporterPreview
-          key={transporter.revision}
+      {!hideActions && !locked && !confirmingDraft && materials && (
+        <MaterialDraftPreview
+          key={materials.revision}
           caseId={caseId}
-          control={transporter}
+          control={materials}
           disabled={busy || creating || validationRequired}
         />
       )}
@@ -1408,7 +1408,7 @@ function Matched({
       ))}
 
       <WhatGoesToSap
-        transporterShown={!!transporter}
+        materialFieldsShown={!!materials}
         caseId={hideActions && !locked ? undefined : caseId}
         invoice={invoice}
         result={result}

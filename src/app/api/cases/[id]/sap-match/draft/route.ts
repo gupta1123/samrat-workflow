@@ -394,6 +394,7 @@ export async function POST(request: Request, context: Context) {
       throw new ApiError("Choose a numbering series from SAP.", 400);
     const choices: DraftFieldChoices = {
       transporterAuto: body?.transporterAuto === true,
+      materialFormAuto: body?.materialFormAuto === true,
       weightRevision:
         typeof body?.weightRevision === "string"
           ? body.weightRevision

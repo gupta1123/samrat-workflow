@@ -12,7 +12,11 @@ import { draftSelectionsComplete } from "@/lib/sap-draft-fields";
 import { SearchSelect } from "@/components/ui/search-select";
 import { DraftLocationFields, type SeriesControl } from "./InvoiceSeriesField";
 import type { ShipFromControl } from "./ShipFromField";
-import { TransporterField, type TransporterControl } from "./TransporterField";
+import {
+  MaterialFormField,
+  type MaterialControls,
+} from "./MaterialDraftFields";
+import { TransporterField } from "./TransporterField";
 import { PostingFieldGrid } from "./PostingFieldGrid";
 
 const formatWeight = (value: number) =>
@@ -32,8 +36,8 @@ export function DraftHeaderFields({
   onConfirm,
   onCancel,
   series,
-  transporter,
-  transporterShown,
+  materials,
+  materialFieldsShown,
 }: {
   caseId: string;
   shipFrom?: ShipFromControl;
@@ -44,8 +48,8 @@ export function DraftHeaderFields({
   onConfirm?: (choices: DraftFieldChoices) => void;
   onCancel?: () => void;
   series?: SeriesControl;
-  transporter?: TransporterControl;
-  transporterShown?: boolean;
+  materials?: MaterialControls;
+  materialFieldsShown?: boolean;
 }) {
   const [preview, setPreview] = useState<DraftHeaderPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -98,9 +102,16 @@ export function DraftHeaderFields({
       active = false;
     };
   }, [caseId, retryVersion]);
-  const managed = transporter && !preview?.service ? transporter : undefined;
+  const managed = materials && !preview?.service ? materials : undefined;
+  const form = managed
+    ? (managed.form.manual ?? preview?.materialForm.selectedValue)
+    : choices.materialForm;
+  const invalidForm =
+    !!managed &&
+    !!form &&
+    !preview?.materialForm.options.some((o) => o.value === form);
   const carrier = managed
-    ? (managed.manual ?? preview?.transporter.selectedValue)
+    ? (managed.transporter.manual ?? preview?.transporter.selectedValue)
     : choices.transporter;
   const invalidCarrier =
     !!managed &&
@@ -178,10 +189,17 @@ export function DraftHeaderFields({
                   key === "transporter" && managed ? (
                     <TransporterField
                       key={key}
-                      control={managed}
+                      control={managed.transporter}
                       info={preview.transporter}
                       disabled={busy || fetching}
                       framed={false}
+                    />
+                  ) : key === "materialForm" && managed ? (
+                    <MaterialFormField
+                      key={key}
+                      control={managed.form}
+                      info={preview.materialForm}
+                      disabled={busy || fetching}
                     />
                   ) : (
                     <div key={key} className="min-w-0 space-y-1.5">
@@ -215,8 +233,8 @@ export function DraftHeaderFields({
             <PostingFieldGrid
               fields={preview.fields.filter(
                 (field) =>
-                  field.key === "U_MTRFORM" ||
-                  (!transporterShown && field.key === "U_TRSPRT"),
+                  !materialFieldsShown &&
+                  ["U_MTRFORM", "U_TRSPRT"].includes(field.key),
               )}
             />
           )}
@@ -304,8 +322,9 @@ export function DraftHeaderFields({
           {Array.from(new Set(preview.warnings))
             .filter(
               (w) =>
-                !(transporterShown || managed) ||
-                w !== preview.transporter.notice,
+                !(materialFieldsShown || managed) ||
+                (w !== preview.transporter.notice &&
+                  w !== preview.materialForm.notice),
             )
             .map((warning) => (
               <p key={warning} className="text-[#9a5a0a]">
@@ -329,11 +348,13 @@ export function DraftHeaderFields({
               !series?.preview ||
               !series.value ||
               invalidCarrier ||
+              invalidForm ||
               Boolean(
                 preview &&
                 !draftSelectionsComplete(preview, {
                   ...choices,
                   transporter: carrier,
+                  materialForm: form,
                 }),
               )
             }
@@ -341,8 +362,13 @@ export function DraftHeaderFields({
               onConfirm?.({
                 ...choices,
                 transporter: carrier,
+                materialForm: form,
+                materialFormAuto:
+                  managed && !managed.form.manual && form ? true : undefined,
                 transporterAuto:
-                  managed && !managed.manual && carrier ? true : undefined,
+                  managed && !managed.transporter.manual && carrier
+                    ? true
+                    : undefined,
                 shipFrom: shipFrom?.value,
                 shipFromRevision: shipFrom?.preview?.revision,
                 seriesRevision: series?.preview?.revision,

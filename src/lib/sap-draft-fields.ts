@@ -29,6 +29,7 @@ export type DraftFieldChoices = {
   weightRevision?: string;
   weights?: Partial<Record<KataReview["key"], number>>;
   materialForm?: string;
+  materialFormAuto?: boolean;
   transporter?: string;
   transporterAuto?: boolean;
   numberingSeries?: number;
@@ -50,6 +51,9 @@ export type DraftHeaderPreview = {
     source: string;
   }>;
   materialForm: {
+    defaulted?: boolean;
+    source?: string;
+    notice?: string;
     required?: boolean;
     selectedValue: string;
     options: Array<{ value: string; label: string }>;
