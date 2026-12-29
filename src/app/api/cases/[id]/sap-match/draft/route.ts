@@ -17,6 +17,7 @@ import {
 import { draftAttachmentEntry } from "@/server/sap/draft-attachments";
 import {
   receiptInvoiceFields,
+  exactFreightTotals,
   poInvoiceFields,
   poTotalApplies,
   draftReview,
@@ -770,6 +771,16 @@ export async function POST(request: Request, context: Context) {
           payload,
           openFields,
           receiptInvoiceFields(plan, match.invoice, currency),
+        );
+        Object.assign(
+          payload,
+          await exactFreightTotals(
+            plan,
+            match.invoice,
+            payload,
+            bases,
+            client.getGoodsWithholdingRule,
+          ),
         );
         Object.assign(
           payload,

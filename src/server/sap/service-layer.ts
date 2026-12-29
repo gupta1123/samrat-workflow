@@ -166,6 +166,7 @@ export async function withSapServiceLayer<T>(
     getPurchaseOrder: (docEntry: number) => Promise<SapReadDocument>;
     getItemInventoryState: (itemCode: string) => Promise<SapItemInventoryState>;
     listPurchaseOrdersByDocNum: (docNum: number) => Promise<SapReadDocument[]>;
+    getGoodsWithholdingRule: () => Promise<Record<string, unknown>>;
     getAdminCurrencies: () => Promise<{
       LocalCurrency?: string;
       SystemCurrency?: string;
@@ -530,6 +531,10 @@ export async function withSapServiceLayer<T>(
         return Array.isArray(body.value)
           ? (body.value as SapReadDocument[])
           : [];
+      },
+      async getGoodsWithholdingRule() {
+        const { body } = await request("/WithholdingTaxCodes('194Q')");
+        return body;
       },
       async getAdminCurrencies() {
         const { body } = await request("/CompanyService_GetAdminInfo", {

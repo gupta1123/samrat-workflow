@@ -2,8 +2,133 @@ import type { MatchInvoice, PlannedPayload } from "@/lib/sap-match/types";
 import { receiptPurchase, tataReceipt } from "@/lib/sap-match/draft-policy";
 import { withholdingPaise, sapAmounts } from "./invoice-money";
 import { MatchDraftError } from "./match-draft";
+import type { SapMatchDocument } from "./service-layer";
 
 const paise = (n: number) => Math.round(n * 100);
+
+// The Service Layer rounds INR drafts to whole rupees. Sending the payable
+// alone can instead create a header discount and reduce GST. Only send the
+// pair (payable, withholding) for a verified gross 194Q purchase.
+export async function exactFreightTotals(
+  plan: PlannedPayload,
+  invoice: MatchInvoice,
+  payload: Record<string, unknown>,
+  bases: ReadonlyMap<string, SapMatchDocument>,
+  readRule: () => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  const charges = payload.DocumentAdditionalExpenses;
+  const lines = payload.DocumentLines;
+  const target = typeof payload.U_DCTL === "number" ? paise(payload.U_DCTL) : 0;
+  const taxable = paise(plan.bookedTaxable);
+  const rate = invoice.taxRatePct;
+  if (
+    !tataReceipt(plan) ||
+    payload.DocCurrency !== "INR" ||
+    payload.DocTotal != null ||
+    payload.WithholdingTaxDataCollection != null ||
+    !Number.isSafeInteger(target) ||
+    target <= 0 ||
+    invoice.total == null ||
+    target !== paise(invoice.total) ||
+    target % 100 === 0 ||
+    plan.freightExcluded !== 0 ||
+    !(plan.freightExpense && plan.freightExpense > 0) ||
+    !Array.isArray(charges) ||
+    charges.length !== 1 ||
+    charges[0]?.WTLiable !== "tYES" ||
+    charges[0].LineTotal !== plan.freightExpense ||
+    !Array.isArray(lines) ||
+    !lines.length ||
+    invoice.taxableTotal == null ||
+    taxable !== paise(invoice.taxableTotal) ||
+    invoice.taxTotal == null ||
+    !Number.isFinite(invoice.taxTotal) ||
+    (invoice.taxCharged !== "igst" && invoice.taxCharged !== "split") ||
+    rate !== 18 ||
+    !Number.isSafeInteger(taxable * rate)
+  )
+    return {};
+
+  const code = invoice.taxCharged === "igst" ? "IGST@18" : "GST@18";
+  if (charges[0].TaxCode !== code) return {};
+  let subtotal = paise(plan.freightExpense);
+  for (const line of lines) {
+    const receipt = bases.get(`20:${line.BaseEntry}`);
+    const row = receipt?.DocumentLines?.find(
+      (r) => r.LineNum === line.BaseLine,
+    );
+    const amount = line.Quantity * line.UnitPrice;
+    if (
+      line.BaseType !== 20 ||
+      receipt?.DocType !== "dDocument_Items" ||
+      receipt.DiscountPercent !== 0 ||
+      row?.DiscountPercent !== 0 ||
+      row.WTLiable !== "tYES" ||
+      row.TaxCode !== code ||
+      row.TaxPercentagePerRow !== rate ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      // SAP rounds each line to paise. Avoid ambiguous half-paisa ties.
+      Math.abs(amount * 100 - paise(amount)) >= 0.5 - 1e-6
+    )
+      return {};
+    subtotal += paise(amount);
+  }
+
+  const vat = Math.round((taxable * rate) / 100);
+  const adjustment = target - taxable - vat;
+  if (
+    subtotal !== taxable ||
+    Math.abs(vat - paise(invoice.taxTotal)) > 1 ||
+    Math.abs(adjustment) > 100 ||
+    Math.abs(adjustment - paise(invoice.roundOffAmount ?? 0)) > 1
+  )
+    return {};
+
+  // The gross tax base can include per-line rounding before invoice rounding.
+  // Skip the override if that could move withholding across a rupee boundary.
+  // 0.1% of a gross amount in paise, rounded to whole rupees.
+  const withholding = Math.round(target / 100_000);
+  const margin = lines.length + 1;
+  if (
+    withholding <= 0 ||
+    [taxable + vat - margin, taxable + vat + margin].some(
+      (base) => Math.round(base / 100_000) !== withholding,
+    )
+  )
+    return {};
+
+  // Keep the normal SAP-calculated path if the active rule is unavailable
+  // or changes, including any threshold or non-standard deduction.
+  const rule = await readRule().catch(() => null);
+  if (
+    rule?.WTCode !== "194Q" ||
+    rule.Inactive !== "tNO" ||
+    rule.Category !== "wtcc_Invoice" ||
+    rule.BaseType !== "wtcbt_Gross" ||
+    rule.BaseAmount !== 100 ||
+    rule.Rate !== 0.1 ||
+    rule.RoundingType !== "rt_CommercialValues" ||
+    rule.IsProgressiveTax !== "tNO" ||
+    rule.Threshold !== 0 ||
+    rule.MinimumTaxableAmount !== 0 ||
+    rule.TransactonThreshold !== 0 ||
+    rule.Surcharge !== 0 ||
+    rule.Concessional !== "tNO" ||
+    typeof rule.EffectiveFrom !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}/.test(rule.EffectiveFrom) ||
+    rule.EffectiveFrom.slice(0, 10) > plan.docDate
+  )
+    return {};
+
+  return {
+    Rounding: "tYES",
+    RoundingDiffAmount: adjustment / 100,
+    DocTotal: (target - withholding * 100) / 100,
+    WithholdingTaxDataCollection: [{ WTCode: "194Q", WTAmount: withholding }],
+  };
+}
+
 export function receiptInvoiceFields(
   plan: PlannedPayload,
   invoice: MatchInvoice,
@@ -94,6 +219,62 @@ function freightWithholdingMatches(
   );
 }
 
+// The gross total can look right even if SAP has silently changed tax or
+// applied a discount. Check the saved breakdown too for an explicit payable.
+function freightBreakdownMatches(
+  payload: Record<string, unknown>,
+  saved: Record<string, unknown>,
+) {
+  if (
+    typeof payload.DocTotal !== "number" ||
+    !Array.isArray(payload.WithholdingTaxDataCollection)
+  )
+    return true;
+  const charges = payload.DocumentAdditionalExpenses;
+  const lines = payload.DocumentLines;
+  const rows = saved.DocumentLines;
+  if (
+    !Array.isArray(lines) ||
+    !Array.isArray(rows) ||
+    rows.length !== lines.length ||
+    !Array.isArray(charges) ||
+    charges.length !== 1 ||
+    typeof payload.U_DCTL !== "number" ||
+    typeof payload.RoundingDiffAmount !== "number" ||
+    !Array.isArray(saved.DocumentAdditionalExpenses) ||
+    saved.DocumentAdditionalExpenses.length !== 1 ||
+    saved.DocumentAdditionalExpenses[0]?.TaxCode !== charges[0].TaxCode
+  )
+    return false;
+  let subtotal = paise(charges[0].LineTotal);
+  for (const [i, line] of lines.entries()) {
+    const row = rows[i];
+    const amount = paise(line.Quantity * line.UnitPrice);
+    if (
+      row?.BaseType !== line.BaseType ||
+      row.BaseEntry !== line.BaseEntry ||
+      row.BaseLine !== line.BaseLine ||
+      row.TaxCode !== charges[0].TaxCode ||
+      row.DiscountPercent !== 0 ||
+      typeof row.LineTotal !== "number" ||
+      paise(row.LineTotal) !== amount
+    )
+      return false;
+    subtotal += amount;
+  }
+  return (
+    saved.DocTotal === payload.DocTotal &&
+    withholdingPaise(saved) === withholdingPaise(payload) &&
+    saved.TotalDiscount === 0 &&
+    saved.DiscountPercent === 0 &&
+    saved.Rounding === "tYES" &&
+    saved.RoundingDiffAmount === payload.RoundingDiffAmount &&
+    typeof saved.VatSum === "number" &&
+    subtotal + paise(saved.VatSum) + paise(payload.RoundingDiffAmount) ===
+      paise(payload.U_DCTL)
+  );
+}
+
 // A successful create must always be recorded, even when SAP calculated a different amount.
 export function draftReview(
   payload: Record<string, unknown>,
@@ -162,7 +343,8 @@ export function draftReview(
       typeof tds !== "number" ||
       typeof saved.U_DCTL !== "number" ||
       paise(saved.U_DCTL) !== paise(payload.U_DCTL) ||
-      paise(net + tds) !== paise(payload.U_DCTL)
+      paise(net + tds) !== paise(payload.U_DCTL) ||
+      !freightBreakdownMatches(payload, saved)
     )
       issues.push("invoice total and tax");
   }
