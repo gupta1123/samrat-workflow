@@ -24,6 +24,7 @@ export type ShipFromPreview = {
   selectedValue: string;
 };
 export type DraftFieldChoices = {
+  freightRevision?: string;
   shipFrom?: string;
   shipFromRevision?: string;
   weightRevision?: string;
@@ -37,6 +38,7 @@ export type DraftFieldChoices = {
 };
 
 export type DraftHeaderPreview = {
+  freight?: import("./sap-match/freight").FreightReview;
   weightRevision?: string;
   weightReview?: KataReview[];
   numberingSeries?: {

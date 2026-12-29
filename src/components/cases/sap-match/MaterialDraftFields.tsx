@@ -6,12 +6,15 @@ import {
   fetchDraftHeaderPreview,
   type SapMatchResponse,
 } from "@/lib/sap-match-client";
+import { FREIGHT_KEY } from "@/lib/sap-match/freight";
+import { FreightField, type FreightControl } from "./FreightField";
 import { TransporterField, type TransporterControl } from "./TransporterField";
 
 type Choice = { scope: string; value: string };
 type Form = DraftHeaderPreview["materialForm"];
 export type MaterialControls = {
   revision: string;
+  freight: FreightControl;
   transporter: TransporterControl;
   form: { manual?: string; choose: (value?: string) => void };
 };
@@ -21,7 +24,9 @@ export function useMaterialDraftFields(
   caseId: string,
   data: SapMatchResponse | null,
   enabled: boolean,
+  applyFreight: FreightControl["apply"],
 ): MaterialControls | undefined {
+  const [editingFreight, setEditingFreight] = useState("");
   const [carrier, setCarrier] = useState<Choice>();
   const [form, setForm] = useState<Choice>();
   if (
@@ -39,12 +44,22 @@ export function useMaterialDraftFields(
     plan.numAtCard,
     plan.docDate,
   ]);
+  const revision = JSON.stringify([
+    scope,
+    data.result.checkedAt,
+    data.matchJob?.finishedAt,
+    data.state?.decisions?.[FREIGHT_KEY]?.at,
+    plan.freightExpense,
+    plan.bookedTaxable,
+    plan.lines.map((l) => [l.baseEntry, l.baseLine, l.quantity]),
+  ]);
   return {
-    revision: JSON.stringify([
-      scope,
-      data.result.checkedAt,
-      data.matchJob?.finishedAt,
-    ]),
+    revision,
+    freight: {
+      editing: editingFreight === revision,
+      edit: (value) => setEditingFreight(value ? revision : ""),
+      apply: applyFreight,
+    },
     transporter: {
       manual: carrier?.scope === scope ? carrier.value : undefined,
       choose: (value) => setCarrier(value ? { scope, value } : undefined),
@@ -195,6 +210,14 @@ export function MaterialDraftPreview({
         info={info.materialForm}
         disabled={disabled}
       />
+      {info.freight && (
+        <FreightField
+          key={info.freight.revision}
+          review={info.freight}
+          control={control.freight}
+          disabled={disabled}
+        />
+      )}
     </>
   );
   return framed ? (

@@ -1,3 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
+import {
+  FREIGHT_KEY,
+  freightDecision,
+  separateFreight,
+} from "@/server/sap/freight-review";
+import { freightExpenseCode } from "@/server/sap/config";
 import { shipFromPreview } from "@/server/sap/ship-from";
 import {
   isSapMatchForEnvironment,
@@ -18,6 +25,7 @@ import {
   sapEnvironmentLabel,
 } from "@/server/sap/config";
 import {
+  sapFieldConfig,
   loadMatchState,
   saveItemMapping,
   saveMatchState,
@@ -30,8 +38,15 @@ import {
   refreshOldMatch,
   recomputeFromSnapshot,
 } from "@/server/sap/match-job";
-import { buildMatchInvoice, vendorKeys } from "@/server/sap/match-mapping";
-import { withSapServiceLayer } from "@/server/sap/service-layer";
+import {
+  buildMatchInvoice,
+  vendorKeys,
+  mapReceiptLines,
+} from "@/server/sap/match-mapping";
+import {
+  withSapServiceLayer,
+  type SapMatchDocument,
+} from "@/server/sap/service-layer";
 import { findPostedApInvoice } from "@/lib/sap-match-progress";
 import { readPostedSapDetails } from "@/server/sap/posted-details";
 import { postedSapDetails } from "@/lib/sap-posted-details";
@@ -261,6 +276,107 @@ export async function POST(request: Request, context: Context) {
     const recheck = async () => {
       if (!(await recomputeFromSnapshot(db, user, id))) await requeue();
     };
+
+    if (action === "freight") {
+      const job = await readSapMatchJob(db, user, id);
+      const match = job?.result;
+      const code = freightExpenseCode();
+      if (
+        !code ||
+        row.status === "rejected" ||
+        job?.status !== "succeeded" ||
+        !match?.available ||
+        !isSapMatchForEnvironment(match, sapEnv) ||
+        !separateFreight(match) ||
+        !match.context ||
+        ["closed", "returned"].includes(match.result.status)
+      )
+        throw new ApiError(
+          "Refresh the material invoice match before changing freight.",
+          409,
+        );
+
+      // Legacy snapshots may predate receipt expenses. Only read the affected GRPOs.
+      let receipts = match.context.receipts;
+      const missing = match.result.baseDocuments.filter(
+        (b) =>
+          b.kind === "GRPO" &&
+          !receipts.some(
+            (r) => r.docEntry === b.docEntry && r.receiptFreight?.code === code,
+          ),
+      );
+      if (missing.length)
+        await withSapServiceLayer(async (client) => {
+          for (const base of missing) {
+            const doc = (await client.getGrpo(
+              base.docEntry,
+            )) as unknown as SapMatchDocument;
+            if (
+              doc.DocEntry !== base.docEntry ||
+              doc.CardCode !== match.result.payload?.cardCode ||
+              doc.Cancelled !== "tNO"
+            )
+              throw new ApiError(
+                "The receipt changed. Refresh the match.",
+                409,
+              );
+            receipts = [
+              ...receipts.filter((r) => r.docEntry !== base.docEntry),
+              ...mapReceiptLines([doc], [], sapFieldConfig()),
+            ];
+          }
+        }, sapEnv);
+      let correction;
+      try {
+        correction = freightDecision(match, receipts, body);
+      } catch (error) {
+        throw new ApiError(
+          error instanceof Error ? error.message : "Check the freight amount.",
+          409,
+        );
+      }
+      const { data: prior, error } = await db
+        .from("sap_match_state")
+        .select("decisions,allocations,updated_at")
+        .eq("case_id", id)
+        .eq("owner_user_id", user)
+        .maybeSingle();
+      dbCheck(error);
+      const conflict =
+        "Someone updated this case. Refresh the SAP match before changing freight.";
+      if (
+        !isDeepStrictEqual(prior?.decisions ?? {}, match.state.decisions) ||
+        !isDeepStrictEqual(prior?.allocations ?? {}, match.state.allocations)
+      )
+        throw new ApiError(conflict, 409);
+      const decisions = { ...match.state.decisions };
+      if (correction) decisions[FREIGHT_KEY] = correction;
+      else delete decisions[FREIGHT_KEY];
+      // Never replace concurrent reviewer decisions or receipt allocations.
+      const table = db.from("sap_match_state");
+      const saved = await (
+        prior
+          ? table
+              .update({ decisions })
+              .eq("case_id", id)
+              .eq("owner_user_id", user)
+              .eq("updated_at", prior.updated_at)
+          : table.insert({ case_id: id, owner_user_id: user, decisions })
+      ).select("case_id");
+      if (saved.error?.code === "23505") throw new ApiError(conflict, 409);
+      dbCheck(saved.error);
+      if (saved.data?.length !== 1) throw new ApiError(conflict, 409);
+      await audit("sap_match_decision", {
+        checkId: FREIGHT_KEY,
+        choice: correction?.choice ?? "reset",
+        amount: correction?.freight?.amount ?? null,
+        previous: match.result.payload?.freightExpense,
+        invoice: match.invoice.freightAmount,
+      });
+      if (missing.length) await requeue();
+      else await recheck();
+      return { ok: true };
+    }
 
     if (action === "decide" || action === "undo") {
       const checkId = typeof body.checkId === "string" ? body.checkId : "";

@@ -11,10 +11,8 @@ import { randomUUID } from "node:crypto";
 
 import { dbCheck } from "@/server/api/helpers";
 import { createSupabaseAdminClient } from "@/server/supabase/admin";
-import {
-  evaluateMatch,
-  withoutMaterialPricePrompts,
-} from "@/lib/sap-match/engine";
+import { matchWithFreight } from "./freight-review";
+import { withoutMaterialPricePrompts } from "@/lib/sap-match/engine";
 import { reviewFlowOf } from "@/lib/sap-match/review-flow";
 import { computeCaseMatch, loadMatchState, type CaseMatch } from "./match-data";
 import { settleLogisticsForPoLineCase } from "./settle-logistics";
@@ -284,7 +282,7 @@ export async function recomputeFromSnapshot(
     return false;
   const started = Date.now();
   const state = await loadMatchState(db, caseId);
-  const result = evaluateMatch({
+  const result = matchWithFreight({
     invoice: match.invoice,
     context: match.context,
     rules: match.rules,

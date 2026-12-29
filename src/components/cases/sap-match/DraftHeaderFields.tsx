@@ -17,6 +17,8 @@ import {
   type MaterialControls,
 } from "./MaterialDraftFields";
 import { TransporterField } from "./TransporterField";
+import { draftFreightError } from "@/lib/sap-match/freight";
+import { FreightField } from "./FreightField";
 import { PostingFieldGrid } from "./PostingFieldGrid";
 
 const formatWeight = (value: number) =>
@@ -238,6 +240,9 @@ export function DraftHeaderFields({
               )}
             />
           )}
+          {confirming && preview.freight && (
+            <FreightField review={preview.freight} disabled />
+          )}
           {!preview.service && (
             <div
               className={`rounded-lg border border-[#e0d8cc] bg-white p-3 ${confirming ? "grid gap-x-5 gap-y-3 sm:grid-cols-2" : "space-y-2"}`}
@@ -347,6 +352,8 @@ export function DraftHeaderFields({
               !!error ||
               !series?.preview ||
               !series.value ||
+              preview?.freight?.stale ||
+              !!draftFreightError(preview?.freight) ||
               invalidCarrier ||
               invalidForm ||
               Boolean(
@@ -371,6 +378,7 @@ export function DraftHeaderFields({
                     : undefined,
                 shipFrom: shipFrom?.value,
                 shipFromRevision: shipFrom?.preview?.revision,
+                freightRevision: preview?.freight?.revision,
                 seriesRevision: series?.preview?.revision,
                 numberingSeries: series?.override,
               })

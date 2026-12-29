@@ -108,6 +108,12 @@ export type SapReceiptLine = {
   unit?: string | null;
   description?: string | null;
   kind: "GRPO";
+  receiptFreight?: {
+    amount: number | null;
+    currency: string;
+    code: number;
+    ambiguous: boolean;
+  };
   kata?: { supplier: string; samrat: string; lineCount: number };
   docEntry: number;
   docNum: number;
@@ -286,7 +292,12 @@ export type MatchContext = {
 
 // ---- Reviewer state (saved per case) ----
 
-export type MatchDecision = { choice: string; reason?: string; at: string };
+export type MatchDecision = {
+  choice: string;
+  reason?: string;
+  at: string;
+  freight?: { amount: number; scope: string };
+};
 
 export type MatchState = {
   decisions: Record<string, MatchDecision>;

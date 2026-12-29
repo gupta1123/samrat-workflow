@@ -1,3 +1,9 @@
+import {
+  confirmFreight,
+  FREIGHT_KEY,
+  freightPreview,
+  separateFreight,
+} from "@/server/sap/freight-review";
 import { tataReceipt } from "@/lib/sap-match/draft-policy";
 import {
   shipFromPreview,
@@ -31,6 +37,7 @@ import {
   withUser,
 } from "@/server/api/helpers";
 import {
+  freightExpenseCode,
   readSapServiceConnection,
   sapCaseOrigin,
   sapEnvironmentLabel,
@@ -51,6 +58,7 @@ import { openDocumentDraftFields } from "@/server/sap/open-document-draft-fields
 import { singleReceiptItem } from "@/lib/sap-match/single-receipt";
 import { mapPoLines, mapReceiptLines } from "@/server/sap/match-mapping";
 import {
+  loadMatchState,
   authoritativeOutlierDocumentIds,
   sapFieldConfig,
 } from "@/server/sap/match-data";
@@ -278,14 +286,21 @@ export async function GET(request: Request, context: Context) {
       (b) => b.kind === "GRPO",
     );
     let receipts = match.context?.receipts ?? [];
+    const expenseCode = separateFreight(match) ? freightExpenseCode() : null;
     const missing = selected.filter(
-      (b) => !receipts.some((r) => r.docEntry === b.docEntry && r.kata),
+      (b) =>
+        !receipts.some(
+          (r) =>
+            r.docEntry === b.docEntry &&
+            r.kata &&
+            (!expenseCode || r.receiptFreight?.code === expenseCode),
+        ),
     );
     const needsSapCall = missing.length > 0 || !metadata;
 
     if (needsSapCall) {
       await withSapServiceLayer(async (client) => {
-        // Older matches have no receipt weight snapshot. Read only the selected GRPOs.
+        // Older matches have no receipt weight or freight snapshot. Read only the selected GRPOs.
         for (const base of missing) {
           const doc = (await client.getGrpo(
             base.docEntry,
@@ -342,6 +357,7 @@ export async function GET(request: Request, context: Context) {
         409,
       );
     }
+    preview.freight = freightPreview(match, receipts);
     if (wantSeries) {
       if (!match.result.baseDocuments[0]) {
         throw new ApiError(
@@ -363,11 +379,6 @@ export async function GET(request: Request, context: Context) {
     }
     return { ok: true, preview };
   });
-}
-
-function freightExpenseCode(): number | null {
-  const value = Number((process.env.SAP_FREIGHT_EXPENSE_CODE ?? "").trim());
-  return Number.isInteger(value) && value > 0 ? value : null;
 }
 
 // Creates only an A/P Invoice draft in the case’s SAP company.
@@ -595,6 +606,22 @@ export async function POST(request: Request, context: Context) {
           [],
           sapFieldConfig(),
         );
+        if (separateFreight(match)) {
+          const current = await loadMatchState(db, id);
+          try {
+            confirmFreight(
+              match,
+              liveReceipts,
+              body?.freightRevision,
+              current.decisions[FREIGHT_KEY],
+            );
+          } catch (error) {
+            throw new ApiError(
+              error instanceof Error ? error.message : "Review freight again.",
+              409,
+            );
+          }
+        }
         const supplier = await client.getSupplier(plan.cardCode, {
           includeWithholding:
             tataReceipt(plan) && (plan.freightExpense ?? 0) > 0,
@@ -814,10 +841,18 @@ export async function POST(request: Request, context: Context) {
           numberingSeries: body?.numberingSeries,
           environment: sapEnv,
         });
+        const correction =
+          separateFreight(match) && match.state.decisions[FREIGHT_KEY]?.freight;
+        const expenseCode = freightExpenseCode();
+        const correctedFreight =
+          correction && expenseCode
+            ? { code: expenseCode, amount: correction.amount }
+            : undefined;
         let review = draftReview(
           created.submittedPayload,
           created.created,
           expectedPoTotal,
+          correctedFreight,
         );
         if (review.length && created.created.DocEntry) {
           const fresh = await client
@@ -833,6 +868,7 @@ export async function POST(request: Request, context: Context) {
               created.submittedPayload,
               fresh,
               expectedPoTotal,
+              correctedFreight,
             );
           }
         }
@@ -903,6 +939,9 @@ export async function POST(request: Request, context: Context) {
           numberingSeries: created.series,
           lines: plan.lines,
           freightExpense: plan.freightExpense,
+          freightCorrection: separateFreight(match)
+            ? match.state.decisions[FREIGHT_KEY]
+            : undefined,
           freightExcluded: plan.freightExcluded,
           draftHeaderFields: header.values,
           draftHeaderEvidence: header.preview.fields,

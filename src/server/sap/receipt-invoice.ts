@@ -99,8 +99,24 @@ export function draftReview(
   payload: Record<string, unknown>,
   saved: Record<string, unknown>,
   expectedPoTotal?: number | null,
+  correctedFreight?: { code: number; amount: number },
 ) {
   const issues: string[] = [];
+  if (correctedFreight) {
+    const expenses = saved.DocumentAdditionalExpenses;
+    const charges = Array.isArray(expenses)
+      ? expenses.filter((row) => row?.ExpenseCode === correctedFreight.code)
+      : null;
+    if (
+      !charges ||
+      charges.length > 1 ||
+      (charges.length === 0
+        ? correctedFreight.amount !== 0
+        : typeof charges[0].LineTotal !== "number" ||
+          paise(charges[0].LineTotal) !== paise(correctedFreight.amount))
+    )
+      issues.push("freight amount");
+  }
   // Check a returned series, or flag a saved SAP document that lacks one.
   // A partial reply with neither a document ID nor a series is not a comparison.
   if (

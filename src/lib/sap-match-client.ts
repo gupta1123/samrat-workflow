@@ -169,6 +169,7 @@ export function warmSapMatch(caseId: string) {
 }
 
 export type SapMatchAction =
+  | import("./sap-match/freight").FreightChange
   | { action: "decide"; checkId: string; choice: string; reason?: string }
   | { action: "undo"; checkId: string }
   | {

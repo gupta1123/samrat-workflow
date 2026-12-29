@@ -499,6 +499,7 @@ export function vendorKeys(invoice: {
 // ---- SAP documents → engine lines ----
 
 export type SapFieldConfig = {
+  freightCode?: number | null;
   /** User-defined field on the receipt that stores the truck number, e.g. U_VehicleNo. */
   vehicleField?: string;
   /** User-defined receipt fields carrying exact packet identifiers. */
@@ -525,6 +526,27 @@ function poRefsOf(
   return [...new Set(refs.filter(Boolean))];
 }
 
+// Use the SAP freight expense, not the optional yard header labelled Freight.
+function receiptFreight(
+  document: SapMatchDocument,
+  code?: number | null,
+): SapReceiptLine["receiptFreight"] {
+  const charges = document.DocumentAdditionalExpenses;
+  if (!code || !Array.isArray(charges)) return;
+  const matching = charges.filter((row) => row?.ExpenseCode === code);
+  const value = matching[0]?.LineTotal;
+  const ambiguous =
+    matching.length > 1 ||
+    (matching.length === 1 &&
+      (typeof value !== "number" || !Number.isFinite(value) || value < 0));
+  return {
+    amount: !ambiguous && value > 0 ? Math.round(value * 100) / 100 : null,
+    currency: text(document.DocCurrency),
+    ambiguous,
+    code,
+  };
+}
+
 export function mapReceiptLines(
   receiptDocuments: SapMatchDocument[],
   purchaseOrders: SapMatchDocument[],
@@ -537,6 +559,7 @@ export function mapReceiptLines(
   );
   const lines: SapReceiptLine[] = [];
   for (const document of receiptDocuments) {
+    const freight = receiptFreight(document, config.freightCode);
     const docEntry = integer(document.DocEntry);
     const docNum = integer(document.DocNum);
     if (docEntry === null || docNum === null) continue;
@@ -569,6 +592,7 @@ export function mapReceiptLines(
         field ? text(line[field]) || text(document[field]) : "";
       lines.push({
         kind: "GRPO",
+        ...(freight ? { receiptFreight: freight } : {}),
         kata: {
           supplier: text(document.U_TATKTW),
           samrat: text(document.U_SAMKTW),

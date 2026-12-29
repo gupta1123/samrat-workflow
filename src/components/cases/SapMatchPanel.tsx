@@ -210,7 +210,12 @@ export function SapMatchPanel({
       data?.caseStatus !== "rejected",
   );
   const series = useInvoiceSeries(caseId, data, !!shipFrom);
-  const materials = useMaterialDraftFields(caseId, data, !!shipFrom);
+  const materials = useMaterialDraftFields(
+    caseId,
+    data,
+    !!shipFrom,
+    (change) => void act(change),
+  );
   const [localDecision, setLocalDecision] = useState<
     "accepted" | "rejected" | null
   >(null);
@@ -372,7 +377,13 @@ export function SapMatchPanel({
   }
 
   async function createDraft(choices: DraftFieldChoices, approveFirst = false) {
-    if (busy || creating || validationRequired || needsSapMatchPolling(data))
+    if (
+      busy ||
+      creating ||
+      materials?.freight.editing ||
+      validationRequired ||
+      needsSapMatchPolling(data)
+    )
       return;
     setCreating(true);
     setDraftMessage(null);
@@ -606,7 +617,7 @@ export function SapMatchPanel({
     <Button
       size="sm"
       className="h-8 rounded-lg px-3 text-[11px] font-medium"
-      disabled={busy || creating}
+      disabled={busy || creating || materials?.freight.editing}
       onClick={() => setConfirmingDraft(true)}
     >
       {pending ? "Approve & create draft" : "Create SAP draft"}
@@ -1176,7 +1187,7 @@ function Matched({
             <Button
               size="sm"
               className="rounded-lg bg-[#2b1a10] text-[11px] font-medium text-white shadow-sm hover:bg-[#3b271a]"
-              disabled={!canCreate || busy}
+              disabled={!canCreate || busy || materials?.freight.editing}
               onClick={() => onConfirmDraft(true)}
             >
               <Send className="mr-1.5 h-3 w-3" />

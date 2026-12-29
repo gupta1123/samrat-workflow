@@ -1,7 +1,9 @@
+import { matchWithFreight } from "./freight-review";
 import { shipFromEvidence } from "./ship-from";
 import type { SapSupplierRow } from "./service-layer";
 import { singleReceiptItem } from "@/lib/sap-match/single-receipt";
 import {
+  freightExpenseCode,
   readSapEnvironment,
   sapCompanyKey,
   type SapEnvironment,
@@ -148,6 +150,7 @@ export function sapFieldConfig(): SapFieldConfig {
     return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? value : undefined;
   };
   return {
+    freightCode: freightExpenseCode(),
     vehicleField: field("SAP_GRPO_VEHICLE_FIELD", "U_VEHNO"),
     invoiceRefField: field("SAP_GRPO_INVOICE_FIELD", "U_TATAINV"),
     eWayBillField: field("SAP_GRPO_EWAY_FIELD", "U_WAYBNO"),
@@ -905,7 +908,7 @@ export async function computeCaseMatch(params: {
 
   Object.assign(context, catalog);
   const evaluateStarted = Date.now();
-  const result = evaluateMatch({ invoice, context, rules, state });
+  const result = matchWithFreight({ invoice, context, rules, state });
   mark("evaluate", evaluateStarted);
   mark("total", runStarted);
   return {

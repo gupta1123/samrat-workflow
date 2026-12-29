@@ -81,6 +81,11 @@ export function sapEnvironmentLabel(environment: SapEnvironment) {
   return environment === "live" ? "SAP Production" : "SAP Test";
 }
 
+export function freightExpenseCode(): number | null {
+  const value = Number((process.env.SAP_FREIGHT_EXPENSE_CODE ?? "").trim());
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
 export function sapCompanyKey(key: string, environment = readSapEnvironment()) {
   return environment === "live"
     ? `live:${readSapServiceConnection("live").company}:${key}`
