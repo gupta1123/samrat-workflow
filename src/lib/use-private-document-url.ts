@@ -12,7 +12,12 @@ const verifiedBlobCache = new Map<
   string,
   { blob: Blob; sha256: string | null; expiresAt: number }
 >();
-const pendingBlobDownloads = new Map<string, Promise<Blob>>();
+type PendingDownload = {
+  promise: Promise<Blob>;
+  controller: AbortController;
+  readers: number;
+};
+const pendingBlobDownloads = new Map<string, PendingDownload>();
 
 function readCachedBlob(
   source: string,
@@ -99,8 +104,15 @@ export function usePrivateDocumentUrl(
 
     let download = pendingBlobDownloads.get(pendingKey);
     if (!download) {
-      download = downloadPrivateDocument(source, undefined, {}, info)
+      const controller = new AbortController();
+      const promise = downloadPrivateDocument(
+        source,
+        controller.signal,
+        {},
+        info,
+      )
         .then((blob) => {
+          controller.signal.throwIfAborted();
           writeCachedBlob(source, preloadedSha, blob);
           return blob;
         })
@@ -109,10 +121,13 @@ export function usePrivateDocumentUrl(
             pendingBlobDownloads.delete(pendingKey);
           }
         });
+      download = { promise, controller, readers: 0 };
       pendingBlobDownloads.set(pendingKey, download);
     }
 
-    void download
+    const reader = download;
+    reader.readers++;
+    void reader.promise
       .then((blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
@@ -132,6 +147,17 @@ export function usePrivateDocumentUrl(
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
+      reader.readers--;
+      // Let another viewer (or a Strict Mode remount) claim the same request.
+      queueMicrotask(() => {
+        if (
+          reader.readers === 0 &&
+          pendingBlobDownloads.get(pendingKey) === reader
+        ) {
+          pendingBlobDownloads.delete(pendingKey);
+          reader.controller.abort();
+        }
+      });
     };
   }, [
     sourceKey,

@@ -1014,20 +1014,20 @@ export function CaseMismatchPage({
   const [error, setError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [activeMismatchId, setActiveMismatchId] = useState<string | null>(null);
-  const [reviewMode, setReviewMode] = useState<"mismatches" | "sap">(
-    quick ? "sap" : "mismatches",
-  );
-  const [sapOpened, setSapOpened] = useState(embedded);
-  const [sapReviewKind, setSapReviewKind] = useState<{
-    caseId: string;
-    kind: "po" | "grpo" | "recorded";
-  } | null>(null);
   // Deep link from the case page: "Post to SAP" opens the SAP tab directly.
   const [initialTab] = useState<"mismatches" | "sap" | null>(() => {
     if (typeof window === "undefined") return null;
     const tab = new URLSearchParams(window.location.search).get("tab");
     return tab === "sap" ? "sap" : tab === "mismatches" ? "mismatches" : null;
   });
+  const [reviewMode, setReviewMode] = useState<"mismatches" | "sap">(
+    embedded || initialTab === "sap" ? "sap" : "mismatches",
+  );
+  const [sapOpened, setSapOpened] = useState(reviewMode === "sap");
+  const [sapReviewKind, setSapReviewKind] = useState<{
+    caseId: string;
+    kind: "po" | "grpo" | "recorded";
+  } | null>(null);
   const [decisionStatus, setDecisionStatus] = useState<
     "idle" | "updating" | "error"
   >("idle");

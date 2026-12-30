@@ -506,6 +506,60 @@ test("unauthenticated and cross-origin requests cannot prepare or transfer a fil
   assert.equal(crossOrigin.status, 401);
 });
 
+test("a timed-out document range falls back to smaller reads without repeating successful ranges", async () => {
+  const bytes = Buffer.alloc(FILE_DOWNLOAD_CHUNK_BYTES + 127);
+  for (let n = 0; n < bytes.length; n += FILE_CHUNK_BYTES)
+    bytes[n] = n / FILE_CHUNK_BYTES;
+  const ranges: string[] = [];
+  const fetcher = async (path: string, init?: RequestInit) => {
+    if (path.endsWith("diagnostics")) return Response.json({});
+    const range = new Headers(init?.headers).get("range")!;
+    ranges.push(range);
+    const [start, end] = range.slice(6).split("-").map(Number);
+    if (end - start + 1 > FILE_CHUNK_BYTES)
+      return new Response(null, { status: 504 });
+    return new Response(new Uint8Array(bytes.subarray(start, end + 1)), {
+      status: 206,
+      headers: { "Content-Range": `bytes ${start}-${end}/${bytes.length}` },
+    });
+  };
+  const document = await downloadPrivateDocument(
+    `/api/cases/${caseId}/files?fileId=${fileId}&content=1`,
+    undefined,
+    { fetcher, wait: async () => {} },
+    {
+      size: bytes.length,
+      chunkSize: FILE_CHUNK_BYTES,
+      downloadChunkSize: FILE_DOWNLOAD_CHUNK_BYTES,
+      sha256: digest(bytes),
+    },
+  );
+  assert.equal(
+    digest(new Uint8Array(await document.arrayBuffer())),
+    digest(bytes),
+  );
+  assert.equal(new Set(ranges).size, ranges.length);
+  assert.equal(ranges.length, 2 + FILE_DOWNLOAD_CHUNK_BYTES / FILE_CHUNK_BYTES);
+});
+
+test("leaving a case stops pending file reads without retries or failure reports", async () => {
+  const controller = new AbortController();
+  const fetcher = async (_path: string, init?: RequestInit) => {
+    assert.ok(init?.signal);
+    return new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason));
+      controller.abort();
+    });
+  };
+  const reading = downloadPrivateDocument(
+    `/api/cases/${caseId}/files?fileId=${fileId}&content=1`,
+    controller.signal,
+    { fetcher },
+    { size: 1000, chunkSize: FILE_CHUNK_BYTES, sha256: "a".repeat(64) },
+  );
+  await assert.rejects(reading, { name: "AbortError" });
+});
+
 test("download verification rejects corrupted content even when sizes and ranges agree", async () => {
   const original = Buffer.from("Original");
   const corrupt = Buffer.from("Modified");

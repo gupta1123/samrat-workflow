@@ -10,9 +10,13 @@ import {
 
 import type {
   PDFDocumentProxy,
+  PDFPageProxy,
   PDFWorker,
 } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { loadPdfPreviewRuntime } from "@/lib/pdf-preview";
+import {
+  loadPdfPreviewRuntime,
+  type InitialPdfPreview,
+} from "@/lib/pdf-preview";
 import { apiFetch } from "@/lib/api-client";
 import Image from "next/image";
 
@@ -20,7 +24,11 @@ import styles from "./PdfEvidencePreview.module.css";
 
 type PdfEvidencePreviewProps = {
   url: string | null;
-  quickSource?: { path: string; sha256: string } | null;
+  quickSource?: {
+    path: string;
+    sha256: string;
+    initial?: InitialPdfPreview | null;
+  } | null;
   workerRef?: React.RefObject<PDFWorker | null>;
   pageNumber: number;
   zoom: number;
@@ -231,11 +239,19 @@ export function PdfEvidencePreview({
   >("loading");
   const [renderError, setRenderError] = useState<string | null>(null);
   const [isTextReady, setIsTextReady] = useState(false);
+  const [rendered, setRendered] = useState<{
+    page: PDFPageProxy;
+    viewport: ReturnType<PDFPageProxy["getViewport"]>;
+  } | null>(null);
   const [isSearchingPages, setIsSearchingPages] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [quick, setQuick] = useState<{ key: string; url: string } | null>(null);
   const quickPath = quickSource?.path;
   const quickSha = quickSource?.sha256;
+  const initialImage =
+    quickSource?.initial?.page === pageNumber
+      ? quickSource.initial.image
+      : null;
   const quickKey = `${quickPath}:${quickSha}:${pageNumber}`;
   const [initialLoad, setInitialLoad] = useState(!url);
   const showQuick =
@@ -247,6 +263,17 @@ export function PdfEvidencePreview({
     const controller = new AbortController();
     let objectUrl: string | undefined;
     void (async () => {
+      if (initialImage) {
+        const image = await initialImage;
+        if (controller.signal.aborted) return;
+        if (image) {
+          setQuick({ key: quickKey, url: `data:image/webp;base64,${image}` });
+        }
+        // A confirmed miss would download the entire PDF twice. The
+        // verified original is already on its way.
+        return;
+      }
+      // Client-only loads and other pages use the authenticated on-demand preview.
       const response = await apiFetch(
         `${quickPath}&previewPage=${pageNumber}`,
         {
@@ -273,7 +300,15 @@ export function PdfEvidencePreview({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [initialLoad, pageNumber, quickKey, quickPath, quickSha, renderState]);
+  }, [
+    initialImage,
+    initialLoad,
+    pageNumber,
+    quickKey,
+    quickPath,
+    quickSha,
+    renderState,
+  ]);
 
   useEffect(() => {
     onPageCountChangeRef.current = onPageCountChange;
@@ -419,6 +454,7 @@ export function PdfEvidencePreview({
       null;
 
     setRenderState("loading");
+    setRendered(null);
     setIsTextReady(false);
     setPositionedTextItems([]);
 
@@ -464,6 +500,44 @@ export function PdfEvidencePreview({
         setInitialLoad(false);
         setRenderState("ready");
 
+        setRendered({ page, viewport });
+      } catch (error) {
+        if (
+          cancelled ||
+          (error instanceof Error &&
+            error.name === "RenderingCancelledException")
+        )
+          return;
+        setRenderError(
+          error instanceof Error
+            ? error.message
+            : "Interactive PDF preview unavailable.",
+        );
+        setRenderState("fallback");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      renderTask?.cancel?.();
+    };
+  }, [availableHeight, availableWidth, pageNumber, pdfDocument, zoom]);
+
+  // Plain reading and zooming need no text extraction. Selecting a field
+  // later uses the existing rendered page without repainting the canvas.
+  useEffect(() => {
+    const pdfUtil = pdfUtilRef.current;
+    if (
+      !rendered ||
+      !pdfUtil ||
+      !normalizedHighlight ||
+      renderState !== "ready"
+    )
+      return;
+    const { page, viewport } = rendered;
+    let cancelled = false;
+    void (async () => {
+      try {
         const textContent = await page.getTextContent();
         if (cancelled) return;
 
@@ -489,27 +563,15 @@ export function PdfEvidencePreview({
 
         setPositionedTextItems(positionedItems);
         setIsTextReady(true);
-      } catch (error) {
-        if (
-          cancelled ||
-          (error instanceof Error &&
-            error.name === "RenderingCancelledException")
-        )
-          return;
-        setRenderError(
-          error instanceof Error
-            ? error.message
-            : "Interactive PDF preview unavailable.",
-        );
-        setRenderState("fallback");
+      } catch {
+        // A missing text layer should never hide the successfully drawn page.
+        if (!cancelled) setIsTextReady(true);
       }
     })();
-
     return () => {
       cancelled = true;
-      renderTask?.cancel?.();
     };
-  }, [availableHeight, availableWidth, pageNumber, pdfDocument, zoom]);
+  }, [rendered, normalizedHighlight, renderState]);
 
   useEffect(() => {
     if (
@@ -557,6 +619,8 @@ export function PdfEvidencePreview({
             return;
           }
         }
+      } catch {
+        // Broken text on another page must not prevent manual navigation.
       } finally {
         if (!cancelled) setIsSearchingPages(false);
       }
@@ -717,7 +781,9 @@ export function PdfEvidencePreview({
       )}
 
       {showQuick && quick ? (
-        <div className={styles.stage}>
+        <div
+          className={`${styles.stage} ${zoom > 1 ? styles.stageZoomed : ""}`}
+        >
           <Image
             data-quick-preview=""
             src={quick.url}
@@ -728,7 +794,11 @@ export function PdfEvidencePreview({
             alt={`Preview of PDF page ${pageNumber}. Loading original…`}
             onError={() => setQuick(null)}
             className={styles.quickPage}
-            style={{ maxHeight: Math.max(1, availableHeight - 36) * 1.4 }}
+            draggable={false}
+            style={{
+              maxWidth: Math.max(1, availableWidth - 36) * zoom,
+              maxHeight: Math.max(1, availableHeight - 36) * 1.4 * zoom,
+            }}
           />
         </div>
       ) : renderState === "loading" ? (

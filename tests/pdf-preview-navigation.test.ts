@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pdfPreviewPage } from "../src/lib/pdf-preview";
+import { getDocumentSourcePage, pdfPreviewPage } from "../src/lib/pdf-preview";
+
+test("the first preview and the interactive viewer agree on the physical page", () => {
+  assert.equal(
+    getDocumentSourcePage({ sourceHint: "Pages 4-6", title: "Page 8" }),
+    4,
+  );
+  assert.equal(
+    getDocumentSourcePage({ sourceFileName: "Dispatch Page 3.pdf" }),
+    3,
+  );
+  assert.equal(getDocumentSourcePage({ title: "Invoice" }), 1);
+  assert.equal(getDocumentSourcePage(null), 1);
+});
 
 test("all six single-page documents keep their actual page in one PDF packet", () => {
   for (let start = 1; start <= 6; start++) {

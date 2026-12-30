@@ -7,6 +7,7 @@ import {
   pagePreviewResponse,
   previewPath,
   previewPaths,
+  startInitialPdfPreview,
 } from "../src/server/pdf-page-preview";
 import type { TransferDb } from "../src/server/file-transfer";
 
@@ -42,8 +43,65 @@ function fixture() {
   } as unknown as TransferDb;
   const get = (page: number) =>
     pagePreviewResponse(db, file, page, new AbortController().signal);
-  return { get, files, reads, file };
+  return { db, get, files, reads, file };
 }
+
+function savedFile(sha256: string) {
+  return {
+    id: "fixture",
+    originalName: "a.pdf",
+    storagePath: "private/a.pdf",
+    storageBucket: "packet-files",
+    sizeBytes: 500_000,
+    mimeType: "application/pdf",
+    sha256,
+    createdAt: "2026-01-01T00:00:00Z",
+    signedUrl: null,
+  };
+}
+
+test("case opening streams only a verified copy of the requested page", async () => {
+  const { db, get, file, files, reads } = fixture();
+  const saved = savedFile(file.content_sha256);
+  const image = new Uint8Array(await (await get(2)).arrayBuffer());
+  assert.ok(image.length > 0);
+  reads.length = 0;
+  const preview = startInitialPdfPreview(db, [saved], 2);
+  assert.equal(preview?.fileId, saved.id);
+  assert.equal(preview?.sha256, saved.sha256);
+  assert.equal(preview?.page, 2);
+  assert.equal(await preview?.image, Buffer.from(image).toString("base64"));
+  const key = previewPath(file.storage_path, 2);
+  assert.deepEqual(reads, [key]);
+  files.set(previewPath(file.storage_path, 1), files.get(key)!);
+  assert.equal(await startInitialPdfPreview(db, [saved], 1)?.image, null);
+  assert.equal(
+    await startInitialPdfPreview(db, [savedFile("0".repeat(64))], 2)?.image,
+    null,
+  );
+  files.delete(key);
+  assert.equal(await startInitialPdfPreview(db, [saved], 2)?.image, null);
+  assert.ok(!reads.includes(file.storage_path), "no second full PDF transfer");
+});
+
+test("ambiguous sources, unsupported files and invalid pages skip speculative reads", () => {
+  const { db, file, reads } = fixture();
+  const saved = savedFile(file.content_sha256);
+  for (const files of [
+    [],
+    [saved, saved],
+    [{ ...saved, sizeBytes: 300 }],
+    [{ ...saved, mimeType: "image/png" }],
+    [savedFile("")],
+    [{ ...saved, storageBucket: "other" }],
+  ]) {
+    assert.equal(startInitialPdfPreview(db, files, 1), null);
+  }
+  for (const page of [0, 1.5, 41]) {
+    assert.equal(startInitialPdfPreview(db, [saved], page), null);
+  }
+  assert.deepEqual(reads, []);
+});
 
 test("an old file renders the requested physical page once and reuses only its private preview", async () => {
   const { get, reads, file } = fixture();

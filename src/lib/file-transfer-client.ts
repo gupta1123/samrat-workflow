@@ -44,11 +44,14 @@ function delay(ms: number, signal?: AbortSignal) {
   });
 }
 
+class RangeTimedOut extends Error {}
+
 export async function transferFetch(
   path: string,
   operation: Operation,
   init: RequestInit = {},
   deps: Dependencies = {},
+  canSplitRange = false,
 ) {
   if (
     !/^\/api\/(uploads(?:\/|$)|cases\/[^/]+\/files\?)/.test(path) ||
@@ -106,6 +109,17 @@ export async function transferFetch(
           durationMs: Date.now() - started,
         }),
       }).catch(() => {});
+      // Retrying the same multi-MB range on a slow connection can hit the
+      // same storage deadline on every attempt. Only split timed-out reads.
+      if (
+        canSplitRange &&
+        operation === "download" &&
+        (failure === "timeout" ||
+          status === 408 ||
+          status === 504 ||
+          (status === 503 && Date.now() - started >= 30_000))
+      )
+        throw new RangeTimedOut();
       if (
         attempt < 2 &&
         (!status || [408, 425, 429].includes(status) || status >= 500)
@@ -230,7 +244,9 @@ export type PreloadedPrivateDocumentInfo = {
   downloadChunkSize?: number | null;
 };
 
-function hasValidDocumentInfo(info: PreloadedPrivateDocumentInfo | null | undefined): info is {
+function hasValidDocumentInfo(
+  info: PreloadedPrivateDocumentInfo | null | undefined,
+): info is {
   size: number;
   sha256: string;
   mimeType?: string | null;
@@ -239,12 +255,12 @@ function hasValidDocumentInfo(info: PreloadedPrivateDocumentInfo | null | undefi
 } {
   return Boolean(
     info &&
-      Number.isSafeInteger(info.size) &&
-      (info.size as number) >= 1 &&
-      (info.size as number) <= MAX_FILE_BYTES &&
-      typeof info.sha256 === "string" &&
-      /^[0-9a-f]{64}$/.test(info.sha256) &&
-      info.chunkSize === FILE_CHUNK_BYTES,
+    Number.isSafeInteger(info.size) &&
+    (info.size as number) >= 1 &&
+    (info.size as number) <= MAX_FILE_BYTES &&
+    typeof info.sha256 === "string" &&
+    /^[0-9a-f]{64}$/.test(info.sha256) &&
+    info.chunkSize === FILE_CHUNK_BYTES,
   );
 }
 
@@ -279,33 +295,45 @@ export async function downloadPrivateDocument(
     info.downloadChunkSize === FILE_DOWNLOAD_CHUNK_BYTES
       ? FILE_DOWNLOAD_CHUNK_BYTES
       : FILE_CHUNK_BYTES;
-  const count = Math.ceil(info.size / chunkSize);
+  const size = info.size;
+  async function readRange(start: number, end: number): Promise<void> {
+    signal?.throwIfAborted();
+    let chunk: Response;
+    try {
+      chunk = await transferFetch(
+        source,
+        "download",
+        { signal, headers: { Range: `bytes=${start}-${end}` } },
+        deps,
+        end - start + 1 > FILE_CHUNK_BYTES,
+      );
+    } catch (error) {
+      if (!(error instanceof RangeTimedOut)) throw error;
+      // Keep the same worker and leave successful ranges untouched.
+      for (let offset = start; offset <= end; offset += FILE_CHUNK_BYTES) {
+        await readRange(offset, Math.min(end, offset + FILE_CHUNK_BYTES - 1));
+      }
+      return;
+    }
+    if (
+      chunk.status !== 206 ||
+      chunk.headers.get("content-range") !== `bytes ${start}-${end}/${size}`
+    )
+      throw new Error("The website returned an invalid document range.");
+    const bytes = new Uint8Array(await chunk.arrayBuffer());
+    if (bytes.length !== end - start + 1)
+      throw new Error(
+        "The document transfer was incomplete. Reopen it to retry.",
+      );
+    data.set(bytes, start);
+  }
+  const count = Math.ceil(size / chunkSize);
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(3, count) }, async () => {
       while (next < count) {
-        const part = next++;
-        signal?.throwIfAborted();
-        const start = part * chunkSize;
-        const end = Math.min(info.size, start + chunkSize) - 1;
-        const chunk = await transferFetch(
-          source,
-          "download",
-          { signal, headers: { Range: `bytes=${start}-${end}` } },
-          deps,
-        );
-        if (
-          chunk.status !== 206 ||
-          chunk.headers.get("content-range") !==
-            `bytes ${start}-${end}/${info.size}`
-        )
-          throw new Error("The website returned an invalid document range.");
-        const bytes = new Uint8Array(await chunk.arrayBuffer());
-        if (bytes.length !== end - start + 1)
-          throw new Error(
-            "The document transfer was incomplete. Reopen it to retry.",
-          );
-        data.set(bytes, start);
+        const start = next++ * chunkSize;
+        await readRange(start, Math.min(size, start + chunkSize) - 1);
       }
     }),
   );

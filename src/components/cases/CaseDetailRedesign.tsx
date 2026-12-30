@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { beginCaseReview, ReviewLinkContent } from "./ReviewLinkContent";
 import { returnToCaseList } from "@/lib/case-list-navigation";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import {
@@ -286,15 +287,19 @@ export function CaseDetailRedesign({
 
           <div className={styles.redesignHeaderActions}>
             <Link
+              prefetch
+              onNavigate={() => beginCaseReview(caseId, mismatchCount === 0)}
               href={mismatchCount > 0 ? `/cases/${caseId}/mismatches` : `/cases/${caseId}/mismatches?tab=sap`}
               className={`${styles.redesignButtonOutline} ${styles.compactMismatchAction}`}
               aria-label={mismatchCount > 0 ? `Review ${mismatchCount} ${mismatchCount === 1 ? "mismatch" : "mismatches"}` : "SAP Draft"}
             >
-              {mismatchCount > 0 ? (
-                <><TriangleAlert /> {mismatchCount} {mismatchCount === 1 ? "mismatch" : "mismatches"}</>
-              ) : (
-                <><Database /> SAP Draft</>
-              )}
+              <ReviewLinkContent>
+                {mismatchCount > 0 ? (
+                  <><TriangleAlert /> {mismatchCount} {mismatchCount === 1 ? "mismatch" : "mismatches"}</>
+                ) : (
+                  <><Database /> SAP Draft</>
+                )}
+              </ReviewLinkContent>
             </Link>
             {showActions ? (
               <>

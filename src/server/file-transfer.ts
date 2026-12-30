@@ -22,6 +22,8 @@ export async function fileTransferRequest(
         user,
       );
     } catch (error) {
+      if (operation === "document" && request.signal.aborted)
+        return new Response(null, { status: 499 });
       if (error instanceof ApiError) throw error;
       throw new ApiError(
         "File storage is temporarily unavailable. Please retry.",
@@ -39,7 +41,8 @@ export async function fileTransferRequest(
     status: response.status,
     durationMs: Date.now() - started,
   };
-  (response.status >= 400 ? console.warn : console.info)(JSON.stringify(event));
+  const warn = response.status >= 400 && response.status !== 499;
+  (warn ? console.warn : console.info)(JSON.stringify(event));
   return response;
 }
 

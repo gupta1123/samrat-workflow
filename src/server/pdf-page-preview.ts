@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import type { TransferDb } from "./file-transfer";
+import type { InitialPdfPreview } from "@/lib/pdf-preview";
+import type { SavedCaseDetail } from "@/lib/case-persistence";
 
 type Source = { storage_path: string; content_sha256: string };
 const maxPreviewBytes = 320 * 1024;
@@ -59,6 +61,44 @@ async function readPagePreview(db: TransferDb, file: Source, page: number) {
   return checksum(file, page, image).equals(bytes.subarray(0, 32))
     ? image
     : null;
+}
+
+// Only after the case ownership check. Stream the small verified image while
+// the browser loads the case UI. Never render or fetch the original here.
+export function startInitialPdfPreview(
+  db: TransferDb,
+  files: SavedCaseDetail["files"],
+  page: number,
+): InitialPdfPreview | null {
+  const file = files.length === 1 ? files[0] : null;
+  if (
+    !file ||
+    file.storageBucket !== "packet-files" ||
+    file.mimeType !== "application/pdf" ||
+    (file.sizeBytes ?? 0) < 256 * 1024 ||
+    !file.sha256 ||
+    !/^[a-f0-9]{64}$/.test(file.sha256) ||
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    page > 40
+  )
+    return null;
+  return {
+    fileId: file.id,
+    sha256: file.sha256,
+    page,
+    image: readPagePreview(
+      db,
+      {
+        storage_path: file.storagePath,
+        content_sha256: file.sha256,
+      },
+      page,
+    )
+      // A large typed array can exceed the HTML stream encoder's call stack.
+      .then((bytes) => bytes?.toString("base64") ?? null)
+      .catch(() => null),
+  };
 }
 
 // Older cases may predate the preview cache. Bound native rendering to one

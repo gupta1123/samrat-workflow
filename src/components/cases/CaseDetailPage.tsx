@@ -9,7 +9,7 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { returnToCaseList } from "@/lib/case-list-navigation";
-import { useRouter } from "next/navigation";
+import { beginCaseReview, ReviewLinkContent } from "./ReviewLinkContent";
 import {
   useEffect,
   useCallback,
@@ -52,7 +52,12 @@ import {
   type ExtractedFieldItem,
 } from "@/components/cases/ExtractedFieldsPanel";
 import { PdfEvidencePreview } from "@/components/cases/PdfEvidencePreview";
-import { loadPdfPreviewRuntime, pdfPreviewPage } from "@/lib/pdf-preview";
+import {
+  getDocumentSourcePage,
+  loadPdfPreviewRuntime,
+  pdfPreviewPage,
+  type InitialPdfPreview,
+} from "@/lib/pdf-preview";
 import type { PDFWorker } from "pdfjs-dist/legacy/build/pdf.mjs";
 import styles from "@/components/cases/CaseDetailPage.module.css";
 import { AnalysisModeActions } from "@/components/workspace/AnalysisModeActions";
@@ -1023,22 +1028,6 @@ function isImageSourceFile(
   return false;
 }
 
-function getDocumentSourcePage(
-  document?: SavedCaseDetail["documents"][number] | null,
-) {
-  const sourceText = [
-    document?.sourceHint,
-    document?.sourceFileName,
-    document?.title,
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const match = sourceText.match(/\bpages?\s+(\d+)/i);
-  if (!match) return 1;
-  const page = Number(match[1]);
-  return Number.isFinite(page) && page > 0 ? Math.round(page) : 1;
-}
-
 function getLineItemPreviewPage(
   document: SavedCaseDetail["documents"][number] | null,
   item: CommercialLineItem,
@@ -1400,13 +1389,14 @@ function CaseDetailSkeleton() {
 export function CaseDetailPage({
   caseId,
   initialDetail = null,
+  initialPreview,
 }: {
   caseId: string;
   initialDetail?: SavedCaseDetail | null;
+  initialPreview?: InitialPdfPreview | null;
 }) {
   const matchingInitial =
     initialDetail && initialDetail.case.id === caseId ? initialDetail : null;
-  const router = useRouter();
   const [detail, setDetail] = useState<SavedCaseDetail | null>(matchingInitial);
   const [status, setStatus] = useState<LoadState>(
     matchingInitial ? "ready" : "loading",
@@ -1435,8 +1425,6 @@ export function CaseDetailPage({
     "idle" | "updating" | "error"
   >("idle");
   const [decisionError, setDecisionError] = useState<string | null>(null);
-  const [isMismatchNavigationPending, setIsMismatchNavigationPending] =
-    useState(false);
   const draftMutationBusy = useRef(false);
   const [draftPreviewFile, setDraftPreviewFile] = useState<
     SavedCaseDetail["files"][number] | null
@@ -1680,20 +1668,6 @@ export function CaseDetailPage({
     ? getSavedCaseInvoiceApprovalBlockReason(detail)
     : null;
   const mismatchReviewHref = `/cases/${caseId}/mismatches`;
-
-  useEffect(() => {
-    if (status !== "ready" || visibleMismatches.length === 0) return;
-    router.prefetch(mismatchReviewHref);
-  }, [mismatchReviewHref, router, status, visibleMismatches.length]);
-
-  function prepareMismatchNavigation() {
-    router.prefetch(mismatchReviewHref);
-  }
-
-  function beginMismatchNavigation() {
-    setIsMismatchNavigationPending(true);
-    prepareMismatchNavigation();
-  }
 
   const reviewSummary = useMemo(() => {
     if (!detail) {
@@ -2075,6 +2049,12 @@ export function CaseDetailPage({
       activePreviewFile.signedUrl ??
       null)
     : null;
+  const matchingPreview =
+    initialPreview &&
+    initialPreview.fileId === activePreviewFile?.id &&
+    initialPreview.sha256 === activePreviewFile.sha256
+      ? initialPreview
+      : null;
   const privateDocument = usePrivateDocumentUrl(
     rawActiveFileUrl,
     activePreviewFile
@@ -2119,7 +2099,11 @@ export function CaseDetailPage({
     activePreviewFile?.mimeType === "application/pdf" &&
     (activePreviewFile.sizeBytes ?? 0) >= 256 * 1024 &&
     activePreviewFile.sha256
-      ? { path: rawActiveFileUrl, sha256: activePreviewFile.sha256 }
+      ? {
+          path: rawActiveFileUrl,
+          sha256: activePreviewFile.sha256,
+          initial: matchingPreview,
+        }
       : null;
   const previewKey = `${rawActiveFileUrl}:${activePreviewFile?.sha256}`;
   const showPreview = activeFileUrl || (quickSource && privateDocument.loading);
@@ -2160,8 +2144,8 @@ export function CaseDetailPage({
     ? activeDocumentFiles.length > 0 &&
       previewPageIndex < activeDocumentFiles.length - 1
     : activePdfPage < previewPdfPageCount;
-  const canZoomOut = Boolean(activeFileUrl) && previewZoom > 0.75;
-  const canZoomIn = Boolean(activeFileUrl) && previewZoom < 3;
+  const canZoomOut = Boolean(showPreview) && previewZoom > 0.75;
+  const canZoomIn = Boolean(showPreview) && previewZoom < 3;
 
   useEffect(() => {
     setPreviewPageIndex(0);
@@ -3520,30 +3504,17 @@ export function CaseDetailPage({
               {reviewSummary.action === "review" ? (
                 <Link
                   href={mismatchReviewHref}
+                  onNavigate={() => beginCaseReview(caseId)}
                   prefetch
                   className={styles.reviewButton}
-                  aria-label={
-                    isMismatchNavigationPending
-                      ? "Opening mismatch review"
-                      : "Review mismatches"
-                  }
-                  onPointerEnter={prepareMismatchNavigation}
-                  onFocus={prepareMismatchNavigation}
-                  onClick={beginMismatchNavigation}
+                  aria-label="Review mismatches"
                 >
-                  {isMismatchNavigationPending ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Opening review…
-                    </>
-                  ) : (
-                    <>
-                      Review mismatches
-                      <span className={styles.mono}>
-                        {visibleMismatches.length}
-                      </span>
-                    </>
-                  )}
+                  <ReviewLinkContent>
+                    Review mismatches
+                    <span className={styles.mono}>
+                      {visibleMismatches.length}
+                    </span>
+                  </ReviewLinkContent>
                 </Link>
               ) : reviewSummary.action === "approve" && showActions ? (
                 <button
@@ -3753,7 +3724,7 @@ export function CaseDetailPage({
                   type="button"
                   className={styles.toolButton}
                   disabled={
-                    !activeFileUrl || previewZoom === DEFAULT_PREVIEW_ZOOM
+                    !showPreview || previewZoom === DEFAULT_PREVIEW_ZOOM
                   }
                   onClick={() => setPreviewZoom(DEFAULT_PREVIEW_ZOOM)}
                   aria-label="Reset zoom"
@@ -4385,19 +4356,13 @@ export function CaseDetailPage({
                         >
                           <Link
                             href={mismatchReviewHref}
+                            onNavigate={() => beginCaseReview(caseId)}
                             prefetch
-                            onPointerEnter={prepareMismatchNavigation}
-                            onFocus={prepareMismatchNavigation}
-                            onClick={beginMismatchNavigation}
                           >
-                            {isMismatchNavigationPending ? (
-                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                            ) : (
+                            <ReviewLinkContent>
                               <TriangleAlert className="mr-2 h-4 w-4" />
-                            )}
-                            {isMismatchNavigationPending
-                              ? "Opening review…"
-                              : reviewSummary.buttonLabel}
+                              {reviewSummary.buttonLabel}
+                            </ReviewLinkContent>
                           </Link>
                         </Button>
                       )}
