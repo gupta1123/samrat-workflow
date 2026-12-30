@@ -83,11 +83,25 @@ async function postings(
 export async function GET(request: Request, context: Context) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
-    const row = await ownedCase(db, user, id);
-    const sapEnv = sapCaseEnvironment(
-      sapCaseOrigin(row.created_at, row.processing_meta),
-    );
-    const savedPostings = await postings(db, user, id);
+    // Read ownership, SAP origin and posting history in one consistent snapshot.
+    // Keep the match job out of this query: posted invoices and prepared drafts
+    // must always use their saved evidence, even when SAP matching is down.
+    const { data: row, error } = await db
+      .from("packet_cases")
+      .select(
+        "status,created_at,deleted_at,sapOriginCreatedAt:processing_meta->sapOriginCreatedAt,sap_postings(kind,status,sap_env,sap_docnum,error,created_at,updated_at,payload,response)",
+      )
+      .eq("id", uuid(id))
+      .eq("owner_user_id", user)
+      .eq("sap_postings.owner_user_id", user)
+      .order("created_at", { referencedTable: "sap_postings" })
+      .maybeSingle();
+    dbCheck(error);
+    if (!row || row.deleted_at) throw new ApiError("Case not found.", 404);
+    const sapEnv = sapCaseEnvironment(sapCaseOrigin(row.created_at, row));
+    const savedPostings = row.sap_postings as Awaited<
+      ReturnType<typeof postings>
+    >;
     const base = {
       sapEnv,
       caseStatus: row.status,

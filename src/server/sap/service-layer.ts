@@ -1008,6 +1008,36 @@ export async function withSapServiceLayer<T>(
           }
         }
         if (!identifiers.length) return [];
+        // Supplier discovery has no vendor yet. Ask for the union of the
+        // same exact invoice/e-way filters in one paginated SAP read. Only
+        // use it if we can reconstruct the original search order exactly.
+        if (!input.cardCode && identifiers.length > 1 && !input.onSearch) {
+          const limit = 1000;
+          const filter = identifiers.map((id) => id.filter).join(" or ");
+          const documents = await pageAll<SapMatchDocument>(
+            "/PurchaseDeliveryNotes?$filter=" +
+              encodeURIComponent(
+                `DocumentStatus eq 'bost_Open' and Cancelled eq 'tNO' and (${filter})`,
+              ) +
+              "&$orderby=DocEntry%20desc",
+            limit,
+          ).catch(() => null);
+          if (documents && documents.length >= limit)
+            throw new Error(
+              "Exact supplier-reference search exceeded its combined read limit.",
+            );
+          if (documents?.length) {
+            const matches = identifiers.map(({ label, field, value }) => ({
+              identifier: { field, value },
+              documents: documents.filter((doc) => doc[label] === value),
+            }));
+            const combined = combineExactReceiptMatches(matches, limit);
+            if (combined.documents.length === documents.length)
+              return combined.documents;
+          }
+          // Empty, unsupported or ambiguous responses use the original
+          // independent searches. Never infer uniqueness from a partial read.
+        }
         // Query every exact identifier. Different GRPOs belonging to one
         // invoice often have different vehicle/LR/e-way references, so stopping
         // after the first successful query hides valid base documents. The

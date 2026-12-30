@@ -75,7 +75,13 @@ import { draftSelectionsComplete } from "@/lib/sap-draft-fields";
 import { UNRELATED_DOCUMENT_FIELD } from "@/lib/unrelated-document";
 import { saveSapMatch } from "@/lib/sap-posted-details";
 import { sapDocumentSnapshot } from "@/lib/sap-posting-preview";
-import { enqueueSapMatch, readSapMatchJob } from "@/server/sap/match-job";
+import { withoutMaterialPricePrompts } from "@/lib/sap-match/engine";
+import type { MatchResult } from "@/lib/sap-match/types";
+import {
+  enqueueSapMatch,
+  readSapMatchJob,
+  type SapMatchJobRow,
+} from "@/server/sap/match-job";
 import {
   buildMatchedDraftPayload,
   createMatchedDraft,
@@ -142,29 +148,45 @@ async function loadHeader(
 export async function GET(request: Request, context: Context) {
   return withUser(request, async (db, user) => {
     const { id } = await context.params;
-    const row = await ownedCase(db, user, id);
-    const sapEnv = requireActiveSapCase(
-      sapCaseOrigin(row.created_at, row.processing_meta),
-    );
     const params = new URL(request.url).searchParams;
     const seriesPreview = params.get("seriesPreview") === "1";
     const fresh = params.get("fresh") === "1";
     const onlyOptions = params.get("seriesOptions") === "1";
     if (seriesPreview || onlyOptions || params.get("shipFrom") === "1") {
-      const job = await readSapMatchJob(db, user, id);
-      const match = job?.result;
+      // Series and address previews need only the base documents and plan.
+      // Scope both sides to the authenticated user, including for a forced reload.
+      const { data: row, error } = await db
+        .from("packet_cases")
+        .select(
+          "created_at,deleted_at,sapOriginCreatedAt:processing_meta->sapOriginCreatedAt,sap_match_jobs(status,available:result->available,sapEnv:result->sapEnv,plan:result->result->payload,bases:result->result->baseDocuments,vendorGstin:result->invoice->vendorGstin)",
+        )
+        .eq("id", uuid(id))
+        .eq("owner_user_id", user)
+        .eq("sap_match_jobs.owner_user_id", user)
+        .maybeSingle();
+      dbCheck(error);
+      if (!row || row.deleted_at) throw new ApiError("Case not found.", 404);
+      const sapEnv = requireActiveSapCase(sapCaseOrigin(row.created_at, row));
+      const job = row.sap_match_jobs as unknown as {
+        status: SapMatchJobRow["status"];
+        available: boolean;
+        sapEnv?: typeof sapEnv;
+        plan: MatchResult["payload"];
+        bases: MatchResult["baseDocuments"];
+        vendorGstin: string | null;
+      } | null;
       if (
         job?.status !== "succeeded" ||
-        !match?.available ||
-        !isSapMatchForEnvironment(match, sapEnv) ||
-        !match.result.payload
+        !job.available ||
+        !isSapMatchForEnvironment(job, sapEnv) ||
+        !job.plan
       )
         throw new ApiError(
           "Refresh the SAP match before reviewing the draft.",
           409,
         );
       if (onlyOptions) {
-        const base = match.result.baseDocuments[0];
+        const base = job.bases[0];
         if (!base)
           throw new ApiError("Match a receipt or purchase order first.", 409);
         const { company } = readSapServiceConnection(sapEnv);
@@ -172,7 +194,7 @@ export async function GET(request: Request, context: Context) {
           db,
           sapEnv,
           company,
-          match.result.payload.docDate,
+          job.plan.docDate,
           base,
           fresh,
         );
@@ -187,7 +209,7 @@ export async function GET(request: Request, context: Context) {
               db,
               sapEnv,
               company,
-              match.result.payload,
+              job.plan,
               fresh,
             ),
           };
@@ -207,8 +229,8 @@ export async function GET(request: Request, context: Context) {
         }
       }
       // Legacy matches have no address snapshot.
-      const vendor = match.result.payload.cardCode;
-      const bases = match.result.baseDocuments;
+      const vendor = job.plan.cardCode;
+      const bases = job.bases;
       return withSapServiceLayer(async (client) => {
         const supplier = await client.getSupplier(vendor);
         if (!supplier || supplier.CardCode !== vendor)
@@ -239,28 +261,33 @@ export async function GET(request: Request, context: Context) {
           shipFrom: shipFromPreview(
             shipFromEvidence(supplier, receipts, orders),
             vendor,
-            match.invoice.vendorGstin,
+            job.vendorGstin,
             bases,
           ),
         };
       }, sapEnv);
     }
     const wantSeries = params.get("series") === "1";
-    const [job, documents, mismatches] = await Promise.all([
-      readSapMatchJob(db, user, id),
-      db
-        .from("packet_documents")
-        .select("client_document_id, document_type, extracted_fields")
-        .eq("case_id", id)
-        .order("created_at"),
-      db
-        .from("packet_mismatches")
-        .select("field_name, values_json, resolution_status")
-        .eq("case_id", id)
-        .eq("field_name", UNRELATED_DOCUMENT_FIELD),
-    ]);
-    dbCheck(documents.error);
-    dbCheck(mismatches.error);
+    // Use one owned case snapshot for the header, documents and exclusions.
+    // Keep this separate from the live checks on draft submission.
+    const { data: row, error } = await db
+      .from("packet_cases")
+      .select(
+        "created_at,deleted_at,sapOriginCreatedAt:processing_meta->sapOriginCreatedAt,sap_match_jobs(status,result),packet_documents(client_document_id,document_type,extracted_fields),packet_mismatches(field_name,values_json,resolution_status)",
+      )
+      .eq("id", uuid(id))
+      .eq("owner_user_id", user)
+      .eq("sap_match_jobs.owner_user_id", user)
+      .eq("packet_mismatches.field_name", UNRELATED_DOCUMENT_FIELD)
+      .order("created_at", { referencedTable: "packet_documents" })
+      .maybeSingle();
+    dbCheck(error);
+    if (!row || row.deleted_at) throw new ApiError("Case not found.", 404);
+    const sapEnv = requireActiveSapCase(sapCaseOrigin(row.created_at, row));
+    const job = row.sap_match_jobs as unknown as Pick<
+      SapMatchJobRow,
+      "status" | "result"
+    > | null;
     if (
       job?.status !== "succeeded" ||
       !job.result?.available ||
@@ -272,7 +299,10 @@ export async function GET(request: Request, context: Context) {
         409,
       );
     }
-    const match = job.result;
+    const match = {
+      ...job.result,
+      result: withoutMaterialPricePrompts(job.result.result),
+    };
     const { company } = readSapServiceConnection(sapEnv);
     const udfCacheKey = `udf:OPCH:${DRAFT_FIELD_NAMES.join(",")}`;
     const postingDate = match.result.payload!.docDate;
@@ -336,12 +366,12 @@ export async function GET(request: Request, context: Context) {
       }, sapEnv);
     }
 
-    const excluded = authoritativeOutlierDocumentIds(mismatches.data ?? []);
+    const excluded = authoritativeOutlierDocumentIds(row.packet_mismatches);
     let preview: DraftHeaderPreview;
     try {
       preview = buildDraftHeaderFields({
         invoice: match.invoice,
-        documents: (documents.data ?? []).filter(
+        documents: row.packet_documents.filter(
           (doc) => !excluded.has(doc.client_document_id),
         ),
         metadata: metadata ?? [],
