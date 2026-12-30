@@ -30,8 +30,8 @@ export function VendorLinker({
       }))}
       placeholder="Search SAP vendors by name or code…"
       busy={busy}
-      search={async (query) =>
-        (await searchSapVendors(caseId, query)).map((vendor) => ({
+      search={async (query, signal) =>
+        (await searchSapVendors(caseId, query, signal)).map((vendor) => ({
           code: vendor.cardCode,
           name: vendor.cardName,
         }))

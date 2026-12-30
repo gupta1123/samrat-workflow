@@ -33,6 +33,25 @@ function fullKey(environment: SapEnvironment, company: string, key: string) {
   return `${environment}:${company}:${key}`;
 }
 
+// Share only unfinished company-wide SAP reads. User-specific overlays and
+// case-specific decisions must be applied by each caller after the read.
+export function sharedSapRead<T>() {
+  const pending = new Map<string, Promise<T>>();
+  return (
+    scope: { environment: SapEnvironment; company: string; key: string },
+    load: () => Promise<T>,
+  ): Promise<T> => {
+    const key = fullKey(scope.environment, scope.company, scope.key);
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const task = Promise.resolve()
+      .then(load)
+      .finally(() => pending.delete(key));
+    pending.set(key, task);
+    return task;
+  };
+}
+
 function readL1<T>(compositeKey: string, now: number): CacheEntry<T> | null {
   const entry = l1Cache.get(compositeKey);
   if (!entry) return null;
@@ -66,6 +85,8 @@ export async function readSapCache<T>(
     environment: SapEnvironment;
     company: string;
     now?: number;
+    // Background renewal may require more remaining life than an interactive read.
+    minRemainingMs?: number;
     // Only read-only views that explicitly revalidate may use expired data.
     staleForMs?: number;
   },
@@ -75,7 +96,8 @@ export async function readSapCache<T>(
   const now = params.now ?? Date.now();
   const compositeKey = fullKey(params.environment, params.company, params.key);
   const memoryHit = readL1<T>(compositeKey, now);
-  if (memoryHit) {
+  const validUntil = now + (params.minRemainingMs ?? 0);
+  if (memoryHit && memoryHit.expiresAtMs > validUntil) {
     recordTiming("sap_cache", performance.now() - startedAt, "L1");
     return { payload: memoryHit.payload, fetchedAt: memoryHit.fetchedAt };
   }
@@ -115,6 +137,7 @@ export async function readSapCache<T>(
     );
     const payload = result.data.payload as T;
     writeL1(compositeKey, { payload, fetchedAt, expiresAtMs });
+    if (expiresAtMs <= validUntil) return null;
     recordTiming("sap_cache", performance.now() - startedAt, "L2");
     return { payload, fetchedAt };
   } catch {
@@ -131,6 +154,8 @@ export async function writeSapCache<T>(
     company: string;
     payload: T;
     ttlMs: number;
+    // The worker and the web process do not share memory.
+    publishOnly?: boolean;
     fetchedAt?: string;
     now?: number;
   },
@@ -140,14 +165,15 @@ export async function writeSapCache<T>(
   const fetchedAt = params.fetchedAt ?? new Date(now).toISOString();
   const expiresAtMs = now + Math.max(1_000, params.ttlMs);
   const compositeKey = fullKey(params.environment, params.company, params.key);
-  writeL1(compositeKey, {
-    payload: params.payload,
-    fetchedAt,
-    expiresAtMs,
-  });
+  if (!params.publishOnly)
+    writeL1(compositeKey, {
+      payload: params.payload,
+      fetchedAt,
+      expiresAtMs,
+    });
 
   try {
-    await db.from("sap_read_cache").upsert(
+    const result = await db.from("sap_read_cache").upsert(
       {
         cache_key: compositeKey,
         sap_env: params.environment,
@@ -158,6 +184,12 @@ export async function writeSapCache<T>(
       },
       { onConflict: "cache_key" },
     );
+    if (params.publishOnly && !result.error)
+      writeL1(compositeKey, {
+        payload: params.payload,
+        fetchedAt,
+        expiresAtMs,
+      });
   } catch {
     // Best-effort cache write; live read still succeeded.
   }

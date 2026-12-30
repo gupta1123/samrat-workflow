@@ -1,3 +1,4 @@
+import { rememberRead } from "./recent-reads";
 import { fetchCasePage, type SavedCaseRecord } from "./case-persistence";
 
 export type ApprovalFilter =
@@ -50,7 +51,10 @@ export function createCaseListLoader(
   const pending = new Map<string, Promise<CachedCaseList>>();
   let revision = 0;
 
-  async function load(params: CaseListQuery): Promise<CachedCaseList> {
+  async function load(
+    params: CaseListQuery,
+    signal?: AbortSignal,
+  ): Promise<CachedCaseList> {
     const filtered = params.reconciliation !== "all";
     const payload = await readPage({
       scope: "active",
@@ -59,6 +63,7 @@ export function createCaseListLoader(
       page: filtered ? 1 : params.page,
       query: params.query,
       statusFilter: params.approval,
+      signal,
     });
     if (!filtered)
       return {
@@ -77,21 +82,28 @@ export function createCaseListLoader(
     };
   }
 
-  function read(params: CaseListQuery) {
+  function read(params: CaseListQuery, signal?: AbortSignal) {
     const key = getCaseListCacheKey(params);
     const existing = pending.get(key);
     if (existing) return existing;
     const startedAt = revision;
-    const request = load(params)
+    const request = load(params, signal)
       .then((result) => {
-        if (startedAt === revision) cache.set(key, result);
+        if (startedAt === revision && !signal?.aborted)
+          rememberRead(cache, key, result);
         return result;
       })
       .finally(() => {
-        // An older request must not remove a newer request for the same page.
-        if (pending.get(key) === request) pending.delete(key);
+        signal?.removeEventListener("abort", detach);
+        detach();
       });
-    pending.set(key, request);
+    function detach() {
+      if (pending.get(key) === request) pending.delete(key);
+    }
+    if (!signal?.aborted) {
+      pending.set(key, request);
+      signal?.addEventListener("abort", detach, { once: true });
+    }
     return request;
   }
 
@@ -107,7 +119,7 @@ export function createCaseListLoader(
     },
     peek: (params: CaseListQuery) => cache.get(getCaseListCacheKey(params)),
     prime: (params: CaseListQuery, value: CachedCaseList) => {
-      cache.set(getCaseListCacheKey(params), value);
+      rememberRead(cache, getCaseListCacheKey(params), value);
     },
     read,
     async refillAfterRemoval(params: CaseListQuery) {

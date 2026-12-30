@@ -49,8 +49,8 @@ export function ItemLinker({
             ? undefined
             : "The SAP vendor must be found before an item can be linked."
         }
-        search={async (query) =>
-          (await searchSapItems(caseId, query)).map((item) => ({
+        search={async (query, signal) =>
+          (await searchSapItems(caseId, query, signal)).map((item) => ({
             code: item.itemCode,
             name: item.name,
             note:

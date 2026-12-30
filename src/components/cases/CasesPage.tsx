@@ -13,7 +13,17 @@ import {
 import Link from "next/link";
 import { CaseQuickView, QuickViewProvider } from "./CaseQuickView";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { CaseConfirmDialog } from "@/components/cases/CaseConfirmDialog";
 import { AppShell } from "@/components/dashboard/AppShell";
@@ -27,11 +37,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import {
-  fetchCaseDetailPreferCache,
-  recycleCase,
-  type SavedCaseRecord,
-} from "@/lib/case-persistence";
+import { recycleCase, type SavedCaseRecord } from "@/lib/case-persistence";
 import {
   createCaseListLoader,
   getCaseListCacheKey,
@@ -61,12 +67,6 @@ const RECONCILIATION_OPTIONS: { value: ReconciliationFilter; label: string }[] =
   ];
 
 const caseListLoader = createCaseListLoader();
-
-function warmCaseDetail(caseId: string) {
-  void fetchCaseDetailPreferCache(caseId).catch(() => {
-    // Navigation still performs its normal load if a speculative read fails.
-  });
-}
 
 function formatDate(value: string) {
   return new Date(value).toLocaleDateString("en-US", {
@@ -282,15 +282,139 @@ function CasesTableSkeleton({ rows }: { rows: number }) {
   );
 }
 
-function CasesMobileCards({
-  cases,
-  onDelete,
-  disabled = false,
-}: {
+type CaseRowsProps = {
   cases: SavedCaseRecord[];
   onDelete: (item: SavedCaseRecord) => void;
-  disabled?: boolean;
+};
+
+// Only the delete controls need to change while the current list is refreshing.
+const DeleteDisabled = createContext(false);
+function DeleteCaseButton({
+  className,
+  onClick,
+}: {
+  className: string;
+  onClick: () => void;
 }) {
+  const disabled = useContext(DeleteDisabled);
+  return (
+    <button
+      type="button"
+      className={className}
+      aria-label="Move to recycle bin"
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Trash2 className="h-4 w-4" />
+    </button>
+  );
+}
+
+const desktopMedia = "(min-width: 48rem)";
+function subscribeLayout(listener: () => void) {
+  const media = window.matchMedia(desktopMedia);
+  media.addEventListener("change", listener);
+  return () => media.removeEventListener("change", listener);
+}
+const isDesktop = () => window.matchMedia(desktopMedia).matches;
+const serverLayout = () => null;
+
+const CaseRows = memo(function CaseRows(props: CaseRowsProps) {
+  // CSS picks the first visible layout during SSR. Once the viewport is known,
+  // keep only that list mounted, including on tablet rotation.
+  const desktop = useSyncExternalStore<boolean | null>(
+    subscribeLayout,
+    isDesktop,
+    serverLayout,
+  );
+  return (
+    <>
+      {desktop !== true && (
+        <div className="md:hidden">
+          <CasesMobileCards {...props} />
+        </div>
+      )}
+      {desktop !== false && <CasesDesktopTable {...props} />}
+    </>
+  );
+});
+
+const CasesDesktopTable = memo(function CasesDesktopTable({
+  cases,
+  onDelete,
+}: CaseRowsProps) {
+  const router = useRouter();
+  function prefetchCase(caseId: string) {
+    router.prefetch(`/cases/${caseId}`);
+  }
+
+  return (
+    <div className="hidden overflow-x-auto md:block">
+      <Table className="min-w-[900px]">
+        <CasesTableHeader />
+        <TableBody>
+          {cases.map((item) => (
+            <TableRow
+              key={item.id}
+              className="h-[52px] border-[#ece6dc] hover:bg-[#f1ece4]/60"
+            >
+              <TableCell className="max-w-[320px] px-0 py-2 pr-4">
+                <Link
+                  href={`/cases/${item.id}`}
+                  prefetch={false}
+                  className="block truncate text-sm font-medium text-[#111827] hover:underline"
+                  title={getCustomerName(item)}
+                  onFocus={() => prefetchCase(item.id)}
+                  onMouseEnter={() => prefetchCase(item.id)}
+                >
+                  {getCustomerName(item)}
+                </Link>
+              </TableCell>
+              <TableCell className="max-w-[200px] truncate px-0 py-2 pr-4 text-sm text-[#4b5563]">
+                {getInvoiceLabel(item)}
+              </TableCell>
+              <TableCell className="px-0 py-2 pr-4">
+                <ApprovalPill item={item} />
+              </TableCell>
+              <TableCell className="px-0 py-2 pr-4">
+                <ReconciliationText item={item} />
+              </TableCell>
+              <TableCell className="px-0 py-2 pr-4 text-center text-sm text-[#4b5563]">
+                {item.documentCount}
+              </TableCell>
+              <TableCell className="whitespace-nowrap px-0 py-2 pr-4 text-sm text-[#4b5563]">
+                {formatDate(item.createdAt)}
+              </TableCell>
+              <TableCell className="px-0 py-2 text-right">
+                <div className="flex items-center justify-end gap-2">
+                  <CaseQuickView caseId={item.id} />
+                  <Link
+                    href={`/cases/${item.id}`}
+                    prefetch={false}
+                    className="rounded-md px-1.5 py-1 text-sm font-semibold text-[#111827] hover:bg-[#ebe4da]"
+                    onFocus={() => prefetchCase(item.id)}
+                    onMouseEnter={() => prefetchCase(item.id)}
+                  >
+                    View
+                  </Link>
+                  <DeleteCaseButton
+                    className="rounded-md p-1.5 text-[#8a8f98] transition hover:bg-rose-50 hover:text-rose-700"
+                    onClick={() => onDelete(item)}
+                  />
+                </div>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+});
+
+const CasesMobileCards = memo(function CasesMobileCards({
+  cases,
+  onDelete,
+}: CaseRowsProps) {
   const router = useRouter();
 
   return (
@@ -306,11 +430,9 @@ function CasesMobileCards({
             className="block min-w-0 flex-1"
             onFocus={() => {
               router.prefetch(`/cases/${item.id}`);
-              warmCaseDetail(item.id);
             }}
             onMouseEnter={() => {
               router.prefetch(`/cases/${item.id}`);
-              warmCaseDetail(item.id);
             }}
           >
             <div className="truncate text-sm font-medium text-[#111827]">
@@ -328,19 +450,41 @@ function CasesMobileCards({
           </Link>
           <div className="mt-3 flex items-center justify-between border-t border-[#eee8df] pt-3">
             <CaseQuickView caseId={item.id} />
-            <button
-              type="button"
+            <DeleteCaseButton
               className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
-              aria-label="Move to recycle bin"
-              disabled={disabled}
               onClick={() => onDelete(item)}
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
+            />
           </div>
         </article>
       ))}
     </div>
+  );
+});
+
+// Keep raw keystrokes local so only a settled search updates the tables.
+function CaseSearch({
+  onSearch,
+  settled,
+}: {
+  onSearch: (query: string) => void;
+  settled: string;
+}) {
+  const [searchQuery, setSearchQuery] = useState(settled);
+  useEffect(() => {
+    if (searchQuery.trim() === settled) return;
+    const timer = window.setTimeout(() => onSearch(searchQuery.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, onSearch, settled]);
+  return (
+    <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-[#e2dbd1] bg-white px-3 shadow-sm focus-within:border-[#b9aa99]">
+      <Search className="h-4 w-4 shrink-0 text-[#8b94a4]" />
+      <input
+        value={searchQuery}
+        onChange={(event) => setSearchQuery(event.target.value)}
+        placeholder="Search case, buyer, invoice or PO..."
+        className="min-w-0 flex-1 bg-transparent text-sm text-[#111827] outline-none placeholder:text-[#9aa1ad]"
+      />
+    </label>
   );
 }
 
@@ -358,7 +502,6 @@ export function CasesPage({
 }: {
   initialData?: CachedCaseList | null;
 } = {}) {
-  const router = useRouter();
   const [cases, setCases] = useState<SavedCaseRecord[]>(
     () => initialData?.cases ?? [],
   );
@@ -366,7 +509,6 @@ export function CasesPage({
     initialData ? "ready" : "loading",
   );
   const [error, setError] = useState<string | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
   const [approvalFilter, setApprovalFilter] = useState<ApprovalFilter>("all");
   const [reconciliationFilter, setReconciliationFilter] =
@@ -380,11 +522,32 @@ export function CasesPage({
   const [isDeleting, setIsDeleting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [shownPage, setShownPage] = useState(1);
+  const [shownKey, setShownKey] = useState(
+    initialData ? DEFAULT_INITIAL_CACHE_KEY : "",
+  );
   const [retryVersion, setRetryVersion] = useState(0);
   const visibleCases = useRef<SavedCaseRecord[] | null>(
     initialData ? initialData.cases : null,
   );
   const initialPage = useRef(initialData);
+  const listRoot = useRef<HTMLDivElement>(null);
+  const [restored, setRestored] = useState(false);
+  const restoreScroll = useRef<{ main: number; window: number } | null>(null);
+
+  // Restore just this history entry, without adding search terms to case URLs.
+  useEffect(() => {
+    const saved = window.history.state?.samratList;
+    if (!saved) return;
+    const { query, approval, reconciliation, page, pageSize } = saved.filters;
+    setDebouncedSearchQuery(query);
+    setApprovalFilter(approval);
+    setReconciliationFilter(reconciliation);
+    setCurrentPage(page);
+    setPageSize(pageSize);
+    setShowFilters(saved.showFilters);
+    restoreScroll.current = saved.scroll;
+    setRestored(true);
+  }, []);
 
   const listQuery = useMemo<CaseListQuery>(
     () => ({
@@ -408,14 +571,21 @@ export function CasesPage({
     approvalFilter !== "all" ||
     reconciliationFilter !== "all";
 
-  useEffect(() => {
-    const timeout = window.setTimeout(() => {
-      setDebouncedSearchQuery(searchQuery.trim());
-      setCurrentPage(1);
-    }, 250);
-
-    return () => window.clearTimeout(timeout);
-  }, [searchQuery]);
+  const updateSearch = useCallback((query: string) => {
+    setDebouncedSearchQuery(query);
+    setCurrentPage(1);
+  }, []);
+  const quickItems = useMemo(
+    () =>
+      cases.map((item) => ({
+        id: item.id,
+        title: getCustomerName(item),
+        reference:
+          item.invoiceNumber || item.displayInvoiceNumber || item.poNumber,
+        status: item.status,
+      })),
+    [cases],
+  );
 
   useEffect(() => {
     // Seed only in the browser. A fresh server page takes precedence over an
@@ -428,11 +598,13 @@ export function CasesPage({
     if (hydrated) caseListLoader.prime(DEFAULT_INITIAL_QUERY, hydrated);
     const cached = hydrated ?? caseListLoader.peek(listQuery);
     let active = true;
+    const controller = new AbortController();
     let latest = cached?.cases ?? visibleCases.current ?? [];
     let inFlight = false;
     if (cached) {
       visibleCases.current = cached.cases;
       setCases(cached.cases);
+      setShownKey(cacheKey);
       setShownPage(listQuery.page);
       setTotalCount(cached.totalCount);
       setTotalPages(cached.totalPages);
@@ -447,11 +619,12 @@ export function CasesPage({
       setRefreshing(true);
       const revision = caseListLoader.revision;
       try {
-        const payload = await caseListLoader.read(listQuery);
+        const payload = await caseListLoader.read(listQuery, controller.signal);
         if (!active || revision !== caseListLoader.revision) return;
         latest = payload.cases;
         visibleCases.current = latest;
         setCases(latest);
+        setShownKey(cacheKey);
         setShownPage(listQuery.page);
         setTotalCount(payload.totalCount);
         setTotalPages(payload.totalPages);
@@ -489,10 +662,25 @@ export function CasesPage({
     }, 5000);
     return () => {
       active = false;
+      controller.abort();
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
     };
   }, [cacheKey, listQuery, retryVersion]);
+
+  useEffect(() => {
+    // The default server page and the restored filters can both be page 1.
+    // Wait for the actual rows of the saved query before restoring position.
+    if (!restored || shownKey !== cacheKey || status !== "ready") return;
+    const scroll = restoreScroll.current;
+    if (!scroll) return;
+    const frame = requestAnimationFrame(() => {
+      listRoot.current?.closest("main")?.scrollTo(0, scroll.main);
+      window.scrollTo(0, scroll.window);
+      restoreScroll.current = null;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [restored, shownKey, cacheKey, status]);
 
   async function handleConfirmDelete() {
     if (!pendingCase || isDeleting) return;
@@ -536,24 +724,37 @@ export function CasesPage({
     }
   }
 
-  function prefetchCase(caseId: string) {
-    router.prefetch(`/cases/${caseId}`);
-    warmCaseDetail(caseId);
-  }
-
   return (
     <AppShell>
-      <QuickViewProvider
-        items={cases.map((item) => ({
-          id: item.id,
-          title: getCustomerName(item),
-          reference:
-            item.invoiceNumber || item.displayInvoiceNumber || item.poNumber,
-          status: item.status,
-        }))}
-        onChanged={() => setRetryVersion((v) => v + 1)}
+      <div
+        ref={listRoot}
+        onClickCapture={(event) => {
+          if (
+            !(event.target instanceof Element) ||
+            !event.target.closest('a[href^="/cases/"]')
+          )
+            return;
+          window.history.replaceState(
+            {
+              ...window.history.state,
+              samratList: {
+                filters: listQuery,
+                showFilters,
+                scroll: {
+                  main: event.currentTarget.closest("main")?.scrollTop ?? 0,
+                  window: window.scrollY,
+                },
+              },
+            },
+            "",
+          );
+        }}
+        className="min-h-full bg-[#f7f4ef] px-4 py-6 text-[#111827] sm:px-6 lg:px-8"
       >
-        <div className="min-h-full bg-[#f7f4ef] px-4 py-6 text-[#111827] sm:px-6 lg:px-8">
+        <QuickViewProvider
+          items={quickItems}
+          onChanged={() => setRetryVersion((v) => v + 1)}
+        >
           <div className="mx-auto flex w-full max-w-[1540px] flex-col">
             <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-baseline gap-2">
@@ -586,37 +787,37 @@ export function CasesPage({
               </div>
             </header>
 
-            {showFilters && (
-              <div className="mt-5 flex flex-col gap-3 border-b border-[#e7e0d6] pb-3 md:flex-row">
-                <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border border-[#e2dbd1] bg-white px-3 shadow-sm focus-within:border-[#b9aa99]">
-                  <Search className="h-4 w-4 shrink-0 text-[#8b94a4]" />
-                  <input
-                    value={searchQuery}
-                    onChange={(event) => setSearchQuery(event.target.value)}
-                    placeholder="Search case, buyer, invoice or PO..."
-                    className="min-w-0 flex-1 bg-transparent text-sm text-[#111827] outline-none placeholder:text-[#9aa1ad]"
-                  />
-                </label>
-                <FilterSelect
-                  label="Approval state"
-                  value={approvalFilter}
-                  options={APPROVAL_OPTIONS}
-                  onChange={(value) => {
-                    setApprovalFilter(value);
-                    setCurrentPage(1);
-                  }}
-                />
-                <FilterSelect
-                  label="Reconciliation"
-                  value={reconciliationFilter}
-                  options={RECONCILIATION_OPTIONS}
-                  onChange={(value) => {
-                    setReconciliationFilter(value);
-                    setCurrentPage(1);
-                  }}
-                />
-              </div>
-            )}
+            <div
+              className={
+                showFilters
+                  ? "mt-5 flex flex-col gap-3 border-b border-[#e7e0d6] pb-3 md:flex-row"
+                  : "hidden"
+              }
+            >
+              <CaseSearch
+                key={restored ? "restored" : "initial"}
+                settled={debouncedSearchQuery}
+                onSearch={updateSearch}
+              />
+              <FilterSelect
+                label="Approval state"
+                value={approvalFilter}
+                options={APPROVAL_OPTIONS}
+                onChange={(value) => {
+                  setApprovalFilter(value);
+                  setCurrentPage(1);
+                }}
+              />
+              <FilterSelect
+                label="Reconciliation"
+                value={reconciliationFilter}
+                options={RECONCILIATION_OPTIONS}
+                onChange={(value) => {
+                  setReconciliationFilter(value);
+                  setCurrentPage(1);
+                }}
+              />
+            </div>
 
             {error && status !== "error" && (
               <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
@@ -676,86 +877,18 @@ export function CasesPage({
                       asChild
                       className="mt-5 rounded-lg bg-[#2b1a10] font-medium text-white hover:bg-[#3b271a]"
                     >
-                      <Link href="/workspace" prefetch={false}>Add Case</Link>
+                      <Link href="/workspace" prefetch={false}>
+                        Add Case
+                      </Link>
                     </Button>
                   )}
                 </div>
               )}
 
               {status === "ready" && cases.length > 0 && (
-                <>
-                  <div className="md:hidden">
-                    <CasesMobileCards
-                      cases={cases}
-                      onDelete={setPendingCase}
-                      disabled={refreshing || isDeleting}
-                    />
-                  </div>
-                  <div className="hidden overflow-x-auto md:block">
-                    <Table className="min-w-[900px]">
-                      <CasesTableHeader />
-                      <TableBody>
-                        {cases.map((item) => (
-                          <TableRow
-                            key={item.id}
-                            className="h-[52px] border-[#ece6dc] hover:bg-[#f1ece4]/60"
-                          >
-                            <TableCell className="max-w-[320px] px-0 py-2 pr-4">
-                              <Link
-                                href={`/cases/${item.id}`}
-                                prefetch={false}
-                                className="block truncate text-sm font-medium text-[#111827] hover:underline"
-                                title={getCustomerName(item)}
-                                onFocus={() => prefetchCase(item.id)}
-                                onMouseEnter={() => prefetchCase(item.id)}
-                              >
-                                {getCustomerName(item)}
-                              </Link>
-                            </TableCell>
-                            <TableCell className="max-w-[200px] truncate px-0 py-2 pr-4 text-sm text-[#4b5563]">
-                              {getInvoiceLabel(item)}
-                            </TableCell>
-                            <TableCell className="px-0 py-2 pr-4">
-                              <ApprovalPill item={item} />
-                            </TableCell>
-                            <TableCell className="px-0 py-2 pr-4">
-                              <ReconciliationText item={item} />
-                            </TableCell>
-                            <TableCell className="px-0 py-2 pr-4 text-center text-sm text-[#4b5563]">
-                              {item.documentCount}
-                            </TableCell>
-                            <TableCell className="whitespace-nowrap px-0 py-2 pr-4 text-sm text-[#4b5563]">
-                              {formatDate(item.createdAt)}
-                            </TableCell>
-                            <TableCell className="px-0 py-2 text-right">
-                              <div className="flex items-center justify-end gap-2">
-                                <CaseQuickView caseId={item.id} />
-                                <Link
-                                  href={`/cases/${item.id}`}
-                                  prefetch={false}
-                                  className="rounded-md px-1.5 py-1 text-sm font-semibold text-[#111827] hover:bg-[#ebe4da]"
-                                  onFocus={() => prefetchCase(item.id)}
-                                  onMouseEnter={() => prefetchCase(item.id)}
-                                >
-                                  View
-                                </Link>
-                                <button
-                                  type="button"
-                                  className="rounded-md p-1.5 text-[#8a8f98] transition hover:bg-rose-50 hover:text-rose-700"
-                                  aria-label="Move to recycle bin"
-                                  disabled={refreshing || isDeleting}
-                                  onClick={() => setPendingCase(item)}
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </>
+                <DeleteDisabled.Provider value={refreshing || isDeleting}>
+                  <CaseRows cases={cases} onDelete={setPendingCase} />
+                </DeleteDisabled.Provider>
               )}
 
               {status === "ready" && totalCount > 0 && (
@@ -833,8 +966,8 @@ export function CasesPage({
             loading={isDeleting}
             onConfirm={handleConfirmDelete}
           />
-        </div>
-      </QuickViewProvider>
+        </QuickViewProvider>
+      </div>
     </AppShell>
   );
 }

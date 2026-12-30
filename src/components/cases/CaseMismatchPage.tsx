@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import { reviewSection } from "./ReviewSection";
 import type { QuickReviewControls } from "./CaseQuickView";
 import { getSavedCaseInvoiceApprovalBlockReason } from "@/lib/invoice-approval";
 import { getAnalysisIntegrityApprovalBlockReason } from "@/lib/analysis-integrity";
@@ -12,10 +13,8 @@ const QuickDocuments = dynamic(
   () => import("./QuickDocuments").then((mod) => mod.QuickDocuments),
   { ssr: false },
 );
-const SapMatchPanel = dynamic(
-  () =>
-    import("@/components/cases/SapMatchPanel").then((mod) => mod.SapMatchPanel),
-  { ssr: false },
+const SapMatchPanel = reviewSection(
+  () => import("@/components/cases/SapMatchPanel").then((mod) => mod.SapMatchPanel),
 );
 const EWayBillValidityCard = dynamic(
   () =>
@@ -32,7 +31,7 @@ import {
   type MismatchDecision,
   type SavedCaseDetail,
 } from "@/lib/case-persistence";
-import { invalidateSapMatchCache, warmSapMatch } from "@/lib/sap-match-client";
+import { fetchSavedSapMatch, invalidateSapMatchCache, warmSapMatch } from "@/lib/sap-match-client";
 import { getComparisonDisplayLabel } from "@/lib/comparison";
 import { getCaseDisplayStatus } from "@/lib/case-status";
 import { DOCUMENT_READABILITY_FIELD } from "@/lib/document-readability";
@@ -64,7 +63,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 type LoadState = "loading" | "ready" | "error";
 export type MismatchRecord = SavedCaseDetail["mismatches"][number];
 const FIELD_LABEL_LOOKUP = ACTIVE_FIELD_DEFINITIONS.reduce(
@@ -1042,15 +1041,44 @@ export function CaseMismatchPage({
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(
     () => new Set([LINE_ITEM_GROUP_KEY]),
   );
+  // Start only the read-only preview alongside the case. Consume it once for
+  // that exact opening. Polls, retries and post-decision reads always go fresh.
+  const initialPreview = useRef<{
+    id: string;
+    status: string;
+    signal: AbortSignal;
+    result: Promise<Awaited<ReturnType<typeof fetchSavedSapMatch>> | null>;
+  } | null>(null);
+  const readPreview = useCallback(async (id: string) => {
+    const first = initialPreview.current;
+    initialPreview.current = null;
+    if (first?.id === id) {
+      const value = await first.result;
+      first.signal.throwIfAborted();
+      if (value && value.caseStatus === first.status) return value;
+      return fetchSavedSapMatch(id, first.signal);
+    }
+    return fetchSavedSapMatch(id);
+  }, []);
+
+  useEffect(() => {
+    if (embedded || initialTab === "sap") SapMatchPanel.preload();
+  }, [embedded, initialTab]);
+
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const result = embedded ? fetchSavedSapMatch(caseId, signal).catch(() => null) : null;
     const readDetail =
       !embedded && loadAttempt === 0
         ? fetchCaseDetailPreferCache(caseId)
-        : fetchCaseDetail(caseId);
+        : fetchCaseDetail(caseId, embedded ? signal : undefined);
     readDetail
       .then((payload) => {
         if (!active) return;
+        if (result && payload.case.id === caseId)
+          initialPreview.current = { id: caseId, status: payload.case.status, result, signal };
         setDetail(payload);
         setStatus("ready");
         if (
@@ -1071,6 +1099,8 @@ export function CaseMismatchPage({
       });
     return () => {
       active = false;
+      controller.abort();
+      initialPreview.current = null;
     };
   }, [caseId, loadAttempt, embedded]);
   useEffect(() => {
@@ -1305,6 +1335,7 @@ export function CaseMismatchPage({
     setSelectedMismatchIds(new Set());
   }
   async function refreshIssues() {
+    initialPreview.current = null;
     invalidateSapMatchCache(caseId);
     quick?.changed();
     const refreshed = await fetchCaseDetail(caseId);
@@ -1804,7 +1835,7 @@ export function CaseMismatchPage({
                       caseId={caseId}
                       onReviewKindChange={handleReviewKind}
                       key={revision}
-                      quick={quick ? { ...quick, footer } : undefined}
+                      quick={quick ? { ...quick, footer, readPreview } : undefined}
                       approvalBlockedReason={block}
                       onOpenIssues={() => setReviewMode("mismatches")}
                       onMatchFinished={refreshDetail}

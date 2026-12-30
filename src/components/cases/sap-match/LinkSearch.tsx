@@ -32,7 +32,7 @@ export function LinkSearch({
   busy: boolean;
   /** Shown instead of the search box when linking is not possible yet. */
   disabledReason?: string;
-  search: (query: string) => Promise<LinkChoice[]>;
+  search: (query: string, signal: AbortSignal) => Promise<LinkChoice[]>;
   onLink: (code: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -48,10 +48,12 @@ export function LinkSearch({
       setSearching(false);
       return;
     }
+    const controller = new AbortController();
     let active = true;
+    setResults([]);
     setSearching(true);
     const timer = setTimeout(() => {
-      search(trimmed)
+      search(trimmed, controller.signal)
         .then((found) => {
           if (!active) return;
           setResults(found);
@@ -71,6 +73,7 @@ export function LinkSearch({
     }, 300);
     return () => {
       active = false;
+      controller.abort();
       clearTimeout(timer);
     };
     // `search` is recreated by the parent on every render; only the text matters.

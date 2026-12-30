@@ -1,3 +1,4 @@
+import { rememberRead } from "./recent-reads";
 import { apiFetch } from "@/lib/api-client";
 import type { PacketIntelligence } from "@/lib/packet-intelligence";
 import { uploadFileThroughWebsite } from "@/lib/file-transfer-client";
@@ -209,7 +210,8 @@ const CASE_DETAIL_CACHE_TTL_MS = 60_000;
 const caseDetailCache = new Map<string, CachedCaseDetail>();
 const pendingCaseDetailReads = new Map<string, Promise<CaseDetailResponse>>();
 
-function invalidateCaseDetailCache(caseId: string) {
+export function invalidateCaseDetailCache(caseId: string) {
+  pendingCaseDetailReads.delete(caseId);
   caseDetailCache.delete(caseId);
 }
 
@@ -720,10 +722,12 @@ export async function enqueueCaseAnalysis(
 
 export async function fetchCaseAnalysisStatus(
   caseId: string,
+  signal?: AbortSignal,
 ): Promise<CaseAnalysisStatusResponse> {
   const response = await performApiFetch(
     `/api/cases/${caseId}/analysis/status`,
     {
+      signal,
       cache: "no-store",
     },
   );
@@ -959,10 +963,33 @@ export async function deleteCaseForever(caseId: string) {
   );
 }
 
-export async function fetchCaseDetail(
+export function fetchCaseDetail(
   caseId: string,
+  signal?: AbortSignal,
+): Promise<CaseDetailResponse> {
+  // A dismissible preview must never cancel a read shared by another screen.
+  if (signal) return readCaseDetail(caseId, signal);
+
+  const request = readCaseDetail(caseId)
+    .then((detail) => {
+      if (pendingCaseDetailReads.get(caseId) === request)
+        primeCaseDetailCache(detail);
+      return detail;
+    })
+    .finally(() => {
+      if (pendingCaseDetailReads.get(caseId) === request)
+        pendingCaseDetailReads.delete(caseId);
+    });
+  pendingCaseDetailReads.set(caseId, request);
+  return request;
+}
+
+async function readCaseDetail(
+  caseId: string,
+  signal?: AbortSignal,
 ): Promise<CaseDetailResponse> {
   const response = await performApiFetch(`/api/cases/${caseId}`, {
+    signal,
     cache: "no-store",
   });
   const { payload, rawText } =
@@ -992,16 +1019,13 @@ export async function fetchCaseDetail(
       : [],
   };
 
-  caseDetailCache.set(caseId, {
-    expiresAt: Date.now() + CASE_DETAIL_CACHE_TTL_MS,
-    value: detail,
-  });
   return detail;
 }
 
 export function primeCaseDetailCache(detail: SavedCaseDetail) {
   if (!detail?.case?.id) return;
-  caseDetailCache.set(detail.case.id, {
+  pendingCaseDetailReads.delete(detail.case.id);
+  rememberRead(caseDetailCache, detail.case.id, {
     expiresAt: Date.now() + CASE_DETAIL_CACHE_TTL_MS,
     value: detail,
   });
@@ -1023,11 +1047,7 @@ export async function fetchCaseDetailPreferCache(caseId: string) {
   const pending = pendingCaseDetailReads.get(caseId);
   if (pending) return pending;
 
-  const request = fetchCaseDetail(caseId).finally(() => {
-    pendingCaseDetailReads.delete(caseId);
-  });
-  pendingCaseDetailReads.set(caseId, request);
-  return request;
+  return fetchCaseDetail(caseId);
 }
 
 export async function fetchCaseFileSignedUrl(

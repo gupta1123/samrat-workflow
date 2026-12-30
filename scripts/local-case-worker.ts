@@ -7,6 +7,7 @@ import { processCaseJob } from "../src/server/process-job";
 import { previewPaths } from "../src/server/pdf-page-preview";
 import { processSapMatchJob } from "../src/server/sap/match-job";
 import { refreshOpenGrpoSnapshot } from "../src/server/sap/open-grpo-snapshot";
+import { warmInvoiceSeries } from "../src/server/sap/invoice-series";
 import { createSupabaseAdminClient } from "../src/server/supabase/admin";
 import {
   cleanupConsumedUploadParts,
@@ -121,10 +122,9 @@ function warmSapReadCacheIfDue() {
   if (now - lastSapCacheRefreshAt < SAP_CACHE_REFRESH_INTERVAL_MS) return;
   lastSapCacheRefreshAt = now;
   sapCacheRefreshInFlight = true;
-  void refreshOpenGrpoSnapshot(
-    createSupabaseAdminClient({ fetchTimeoutMs: 15_000 }),
-    readSapEnvironment(),
-  )
+  const db = createSupabaseAdminClient({ fetchTimeoutMs: 15_000 });
+  const environment = readSapEnvironment();
+  void refreshOpenGrpoSnapshot(db, environment)
     .catch((error) => {
       const text = error instanceof Error ? error.message : String(error);
       if (!/Missing SAP_SL_|not configured/i.test(text)) {
@@ -133,6 +133,14 @@ function warmSapReadCacheIfDue() {
     })
     .finally(() => {
       sapCacheRefreshInFlight = false;
+      // Renew the shared catalog off the user path, without holding up
+      // receipt refreshes, analysis jobs or the next maintenance cycle.
+      if (!stopping)
+        void warmInvoiceSeries(db, environment).catch(() => {
+          console.warn(
+            "[sap-cache] Series warm-up failed. Will retry next cycle.",
+          );
+        });
     });
 }
 

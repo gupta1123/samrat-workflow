@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { seriesScope, type InvoiceSeriesPreview } from "@/lib/invoice-series";
 import type { PlannedPayload } from "@/lib/sap-match/types";
-import type { SapEnvironment } from "./config";
+import { readSapServiceConnection, type SapEnvironment } from "./config";
 import { fetchSapOpenGRPOs, fetchSapOpenPOs } from "./client";
 import { openDocumentDraftFields } from "./open-document-draft-fields";
 import {
@@ -9,9 +9,11 @@ import {
   type SapNumberingSeries,
   type SapSeriesPeriod,
 } from "./numbering-series";
-import { withSapServiceLayer } from "./service-layer";
+import { withSapServiceLayer, withSapSnapshot } from "./service-layer";
 import {
   readSapCache,
+  sapReadCacheEnabled,
+  sharedSapRead,
   writeSapCache,
   SAP_SERIES_CACHE_TTL_MS,
 } from "./read-cache";
@@ -19,6 +21,10 @@ import { MatchDraftError } from "./match-draft";
 
 type Rows = Parameters<typeof openDocumentDraftFields>[1];
 type Db = Parameters<typeof readSapCache>[0];
+type Catalog = { series: SapNumberingSeries[]; periods: SapSeriesPeriod[] };
+const loadCatalog = sharedSapRead<Catalog>();
+const loadSource = sharedSapRead<Rows["grpos"]>();
+const RENEW_BEFORE_MS = 15 * 60_000;
 
 // Only these fields are needed for the preview. Final submission always uses fresh SAP rows.
 async function previewRows(
@@ -33,20 +39,22 @@ async function previewRows(
     ? null
     : await readSapCache<Record<string, unknown>[]>(db, scope);
   if (cached) return cached.payload;
-  const rows = await (kind === "GRPO" ? fetchSapOpenGRPOs : fetchSapOpenPOs)(
-    environment,
-    true,
-  );
-  const key = kind === "GRPO" ? "Line Num" : "PO Line Num";
-  const payload = rows.map((r) => ({
-    DocEntry: r.DocEntry,
-    [key]: r[key],
-    "BP Code": r["BP Code"],
-    InvoiceSeriesCode: r.InvoiceSeriesCode,
-    InvoiceSeries: r.InvoiceSeries,
-  }));
-  await writeSapCache(db, { ...scope, payload, ttlMs: 60_000 });
-  return payload;
+  return loadSource(scope, async () => {
+    const rows = await (kind === "GRPO" ? fetchSapOpenGRPOs : fetchSapOpenPOs)(
+      environment,
+      true,
+    );
+    const key = kind === "GRPO" ? "Line Num" : "PO Line Num";
+    const payload = rows.map((r) => ({
+      DocEntry: r.DocEntry,
+      [key]: r[key],
+      "BP Code": r["BP Code"],
+      InvoiceSeriesCode: r.InvoiceSeriesCode,
+      InvoiceSeries: r.InvoiceSeries,
+    }));
+    await writeSapCache(db, { ...scope, payload, ttlMs: 60_000 });
+    return payload;
+  });
 }
 
 export function seriesRevision(plan: PlannedPayload, code: number) {
@@ -114,8 +122,45 @@ export async function readInvoiceSeries(
   return previewInvoiceSeries(plan, { grpos, pos });
 }
 
-// Share only the read-only company configuration. Each preview applies its own
-// posting date and branch. Manual submission still validates live in match-draft.
+async function seriesCatalog(
+  db: Db,
+  environment: SapEnvironment,
+  company: string,
+  mode: "preview" | "fresh" | "warm",
+) {
+  const scope = { environment, company, key: "series:ap-config:v1" };
+  if (mode !== "fresh") {
+    const cached = await readSapCache<Catalog>(db, {
+      ...scope,
+      minRemainingMs: mode === "warm" ? RENEW_BEFORE_MS : 0,
+    });
+    if (cached) return cached.payload;
+  }
+  return loadCatalog(scope, async () => {
+    const catalog = await withSapSnapshot(
+      (client) => client.getGstApSeriesCatalog(),
+      environment,
+    );
+    // A failed or empty background read must not displace valid choices.
+    if (catalog.series.length && catalog.periods.length)
+      await writeSapCache(db, {
+        ...scope,
+        payload: catalog,
+        publishOnly: mode === "warm",
+        ttlMs: SAP_SERIES_CACHE_TTL_MS,
+      });
+    return catalog;
+  });
+}
+
+export async function warmInvoiceSeries(db: Db, environment: SapEnvironment) {
+  if (!sapReadCacheEnabled()) return;
+  const { company } = readSapServiceConnection(environment);
+  await seriesCatalog(db, environment, company, "warm");
+}
+
+// Only the company catalog is shared. Each preview applies its own date and
+// branch. Manual submission still validates live in match-draft.
 export async function readSeriesOptions(
   db: Db,
   environment: SapEnvironment,
@@ -124,25 +169,12 @@ export async function readSeriesOptions(
   base: { kind: "GRPO" | "PO"; docEntry: number },
   fresh: boolean,
 ) {
-  const scope = { environment, company, key: "series:ap-config:v1" };
-  const cached = fresh
-    ? null
-    : await readSapCache<{
-        series: SapNumberingSeries[];
-        periods: SapSeriesPeriod[];
-      }>(db, scope);
-  const catalog =
-    cached?.payload ??
-    (await withSapServiceLayer(
-      (client) => client.getGstApSeriesCatalog(),
-      environment,
-    ));
-  if (!cached)
-    await writeSapCache(db, {
-      ...scope,
-      payload: catalog,
-      ttlMs: SAP_SERIES_CACHE_TTL_MS,
-    });
+  const catalog = await seriesCatalog(
+    db,
+    environment,
+    company,
+    fresh ? "fresh" : "preview",
+  );
   let branch: number | null = null;
   if (catalog.series.some((row) => row.BPLID != null && row.BPLID !== -1)) {
     const doc = await withSapServiceLayer(

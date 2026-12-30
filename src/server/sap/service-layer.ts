@@ -3,7 +3,7 @@ import {
   readSapServiceConnection,
   type SapEnvironment,
 } from "./config";
-import { sapFetch } from "./http";
+import { sapFetch, withSapReadConnection } from "./http";
 import type { SapGrpo } from "./ap-draft";
 import {
   indianFinancialYear,
@@ -294,11 +294,47 @@ export async function withSapServiceLayer<T>(
     ) => Promise<Record<string, unknown>[]>;
   }) => Promise<T>,
   environment: SapEnvironment = readSapEnvironment(),
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; readConnection?: typeof sapFetch } = {},
 ): Promise<T> {
   const config = readSapServiceConnection(environment);
   let cookie = "";
-  async function request(
+  let pending = Promise.resolve();
+  function request(path: string, init: RequestInit = {}, timeoutMs = 30_000) {
+    const connection = options.readConnection;
+    if (!connection) return sendRequest(sapFetch, path, init, timeoutMs);
+    // Start the timeout at dispatch, not while earlier batches are reading.
+    const task = pending.then(async () => {
+      try {
+        return await sendRequest(connection, path, init, timeoutMs);
+      } catch (error) {
+        // SAP exposes these three read-only lookups as POST. Never retry
+        // logins, document writes or an explicit client/permission error.
+        const lookup =
+          !init.method ||
+          init.method === "GET" ||
+          (init.method === "POST" &&
+            [
+              "/SeriesService_GetDocumentSeries",
+              "/CompanyService_GetPeriods",
+              "/CompanyService_GetFinancePeriods",
+            ].includes(path));
+        if (
+          options.signal?.aborted ||
+          !lookup ||
+          (error instanceof SapServiceLayerError && error.status < 500)
+        )
+          throw error;
+        return sendRequest(sapFetch, path, init, timeoutMs);
+      }
+    });
+    pending = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+  async function sendRequest(
+    send: typeof sapFetch,
     path: string,
     init: RequestInit = {},
     timeoutMs = 30_000,
@@ -306,7 +342,7 @@ export async function withSapServiceLayer<T>(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await sapFetch(`${config.baseUrl}${path}`, {
+      const response = await send(`${config.baseUrl}${path}`, {
         ...init,
         redirect: "error",
         headers: {
@@ -336,6 +372,12 @@ export async function withSapServiceLayer<T>(
           typeof detail === "string" ? detail : undefined,
         );
       }
+      if (
+        options.readConnection &&
+        /^\/(Drafts|PurchaseInvoices)\?/.test(path) &&
+        !Array.isArray(body.value)
+      )
+        throw new Error("Incomplete SAP invoice lookup.");
       return { response, body };
     } finally {
       clearTimeout(timer);
@@ -1233,6 +1275,25 @@ export async function withSapServiceLayer<T>(
   } finally {
     await request("/Logout", { method: "POST" }).catch(() => undefined);
   }
+}
+
+type SnapshotClient = Pick<
+  Parameters<Parameters<typeof withSapServiceLayer>[0]>[0],
+  | "getGstApSeriesCatalog"
+  | "listInspectorGrposPage"
+  | "listAttachmentMetadataByEntries"
+  | "listApDocumentsByVendorReferences"
+  | "listPurchaseOrdersByEntries"
+  | "getUserFieldsByNames"
+>;
+
+export function withSapSnapshot<T>(
+  action: (client: SnapshotClient) => Promise<T>,
+  environment: SapEnvironment,
+) {
+  return withSapReadConnection((readConnection) =>
+    withSapServiceLayer(action, environment, { readConnection }),
+  );
 }
 
 // Keep maintenance scripts explicitly on Test, even after the app cutover.

@@ -1,11 +1,14 @@
 "use client";
 
+import { usePageVisible } from "@/lib/use-page-visible";
+
 import { getFriendlyAnalysisStartError } from "@/lib/analysis-start";
 import { usePrivateDocumentUrl } from "@/lib/use-private-document-url";
 
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
+import { returnToCaseList } from "@/lib/case-list-navigation";
 import { useRouter } from "next/navigation";
 import {
   useEffect,
@@ -1555,16 +1558,19 @@ export function CaseDetailPage({
     });
   }, [detail, displayDocuments]);
 
+  const pageVisible = usePageVisible();
   useEffect(() => {
-    if (!detail || detail.case.status !== "processing") {
+    if (!pageVisible || !detail || detail.case.status !== "processing") {
       return;
     }
 
     let active = true;
 
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
     const pollStatus = async () => {
       try {
-        const nextStatus = await fetchCaseAnalysisStatus(detail.case.id);
+        const nextStatus = await fetchCaseAnalysisStatus(detail.case.id, controller.signal);
         if (!active) return;
 
         setAnalysisStatus("processing");
@@ -1611,19 +1617,18 @@ export function CaseDetailPage({
             statusError instanceof Error ? statusError.message : null,
           ),
         );
+      } finally {
+        if (active) timer = setTimeout(pollStatus, 3000);
       }
     };
 
     void pollStatus();
-    const intervalId = window.setInterval(() => {
-      void pollStatus();
-    }, 3000);
-
     return () => {
       active = false;
-      window.clearInterval(intervalId);
+      controller.abort();
+      clearTimeout(timer);
     };
-  }, [detail, detail?.case.id, detail?.case.status]);
+  }, [detail, pageVisible]);
 
   const fileLookup = useMemo(() => {
     const map = new Map<string, SavedCaseDetail["files"][number]>();
@@ -2486,7 +2491,9 @@ export function CaseDetailPage({
               variant="outline"
               className="mt-3 rounded-xl w-full"
             >
-              <Link href="/cases">Return to Cases</Link>
+              <Link href="/cases" onNavigate={returnToCaseList}>
+                Return to Cases
+              </Link>
             </Button>
           </div>
         </div>
@@ -2517,6 +2524,8 @@ export function CaseDetailPage({
             <div className="flex items-center gap-3 sm:gap-4 w-full">
               <Link
                 href="/cases"
+                onNavigate={returnToCaseList}
+                aria-label="Back to cases"
                 className="text-slate-400 hover:text-slate-800 transition-colors shrink-0"
               >
                 <ArrowLeft className="h-5 w-5" />
@@ -3374,6 +3383,7 @@ export function CaseDetailPage({
         <header className={styles.header}>
           <Link
             href="/cases"
+            onNavigate={returnToCaseList}
             className={styles.backButton}
             aria-label="Back to cases"
           >

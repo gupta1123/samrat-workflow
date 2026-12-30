@@ -184,6 +184,7 @@ export async function fetchComparisonGroups(options?: { force?: boolean }) {
 
       const payload = (await response.json()) as { groups?: unknown };
       const groups = sanitizeComparisonGroups(payload.groups);
+      if (pendingComparisonGroups !== request) return groups;
       cachedComparisonGroups = {
         groups,
         expiresAt: Date.now() + COMPARISON_GROUPS_TTL_MS,

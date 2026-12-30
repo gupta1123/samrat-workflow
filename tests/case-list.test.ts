@@ -195,3 +195,29 @@ test("a pre-delete response cannot overwrite the refreshed page or its pending r
   await Promise.all([refill, sameNewRequest]);
   assert.equal(loader.peek(query)?.cases[0].id, "case-2");
 });
+
+test("a cancelled search cannot be reused or replace a newer result for the same search", async () => {
+  type Page = Awaited<ReturnType<typeof fetchCasePage>>;
+  const pending: Array<(value: Page) => void> = [];
+  const controller = new AbortController();
+  const loader = createCaseListLoader(async (params) => {
+    if (!pending.length) assert.equal(params.signal, controller.signal);
+    return new Promise<Page>((resolve) => pending.push(resolve));
+  });
+  const old = loader.read(query, controller.signal);
+  controller.abort();
+  const next = loader.read(query);
+  assert.equal(pending.length, 2);
+  pending[1]({ cases: records(2), totalCount: 2, totalPages: 1 });
+  await next;
+  pending[0]({ cases: records(1), totalCount: 1, totalPages: 1 });
+  await old;
+  assert.equal(loader.peek(query)?.totalCount, 2);
+});
+
+test("the case list evicts old searches while retaining recent pages", async () => {
+  const { loader } = source(10);
+  for (let page = 1; page <= 50; page++) await loader.read({ ...query, page });
+  assert.equal(loader.peek(query), undefined);
+  assert.ok(loader.peek({ ...query, page: 50 }));
+});

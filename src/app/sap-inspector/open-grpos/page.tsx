@@ -16,6 +16,7 @@ const FtpInvoiceInbox = dynamic(
 import { Button } from "@/components/ui/button";
 
 export default function OpenGrpoInspectorPage() {
+  const [openedInbox, setOpenedInbox] = useState(false);
   const [view, setView] = useState<"receipts" | "invoices">("receipts");
   return (
     <AppShell defaultSidebarCollapsed>
@@ -36,7 +37,10 @@ export default function OpenGrpoInspectorPage() {
               <Button
                 variant={view === "invoices" ? "default" : "outline"}
                 aria-pressed={view === "invoices"}
-                onClick={() => setView("invoices")}
+                onClick={() => {
+                  setOpenedInbox(true);
+                  setView("invoices");
+                }}
               >
                 Non-material invoices
               </Button>
@@ -45,7 +49,11 @@ export default function OpenGrpoInspectorPage() {
           <div hidden={view !== "receipts"}>
             <OpenGrpoList visible={view === "receipts"} />
           </div>
-          {view === "invoices" && <FtpInvoiceInbox />}
+          {openedInbox && (
+            <div hidden={view !== "invoices"}>
+              <FtpInvoiceInbox visible={view === "invoices"} />
+            </div>
+          )}
         </div>
       </main>
     </AppShell>

@@ -1,7 +1,6 @@
 "use client";
 import { apiFetch } from "@/lib/api-client";
 import {
-  fetchCaseDetailPreferCache,
   fetchCasePage,
   type SavedCaseRecord,
 } from "@/lib/case-persistence";
@@ -402,7 +401,6 @@ function RecentCaseCard({ item }: { item: SavedCaseRecord }) {
       : toReadableText(item.displayName);
   const warm = () => {
     router.prefetch(`/cases/${item.id}`);
-    void fetchCaseDetailPreferCache(item.id).catch(() => {});
   };
   return (
     <Link

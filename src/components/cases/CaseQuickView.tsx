@@ -1,24 +1,24 @@
 "use client";
 import { Eye, X, ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
-import dynamic from "next/dynamic";
+import { reviewSection } from "./ReviewSection";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Skeleton } from "@/components/ui/skeleton";
+
 import {
   createContext,
+  useCallback,
   useContext,
   useState,
   useRef,
   type ReactNode,
 } from "react";
 
-const SapQuickView = dynamic(() => import("./SapQuickView"), {
-  loading: () => <Skeleton className="h-32 rounded-xl" />,
-});
+const SapQuickView = reviewSection(() =>
+  import("./SapQuickView").then((m) => m.default),
+);
 
-const Review = dynamic(
-  () => import("./CaseMismatchPage").then((m) => m.CaseMismatchPage),
-  { loading: () => <Skeleton className="h-32" /> },
+const Review = reviewSection(() =>
+  import("./CaseMismatchPage").then((m) => m.CaseMismatchPage),
 );
 type Entry = {
   id: string;
@@ -64,15 +64,18 @@ export function QuickViewProvider({
   const dirty = useRef(false);
   const done = useRef(new Set<string>());
   const item = queue[index];
-  function open(id: string) {
-    const snapshot = Array.from(
-      new Map(items.map((row) => [row.id, row])).values(),
-    );
-    setIndex(snapshot.findIndex((row) => row.id === id));
-    setQueue(snapshot);
-    setNotice("");
-    done.current.clear();
-  }
+  const open = useCallback(
+    (id: string) => {
+      const snapshot = Array.from(
+        new Map(items.map((row) => [row.id, row])).values(),
+      );
+      setIndex(snapshot.findIndex((row) => row.id === id));
+      setQueue(snapshot);
+      setNotice("");
+      done.current.clear();
+    },
+    [items],
+  );
   function move(i: number) {
     if (!busy && queue[i]) {
       setNotice("");

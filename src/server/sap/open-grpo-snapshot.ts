@@ -29,13 +29,15 @@ import {
   readSapCache,
   SAP_OPEN_GRPO_CACHE_TTL_MS,
   SAP_UDF_CACHE_TTL_MS,
+  sharedSapRead,
   writeSapCache,
 } from "./read-cache";
-import { withSapServiceLayer } from "./service-layer";
+import { withSapSnapshot } from "./service-layer";
 
 type Db = ReturnType<typeof createSupabaseAdminClient>;
 
 export const OPEN_GRPO_SNAPSHOT_CACHE_KEY = "open-grpos:all:v1";
+const shareSnapshot = sharedSapRead<CachedOpenGrpoSnapshot>();
 
 export type CachedOpenGrpoSnapshot = {
   records: SapInspectorRecord[];
@@ -56,11 +58,24 @@ export async function refreshOpenGrpoSnapshot(
   db: Db,
   environment: SapEnvironment = readSapEnvironment(),
 ): Promise<CachedOpenGrpoSnapshot> {
+  const { company } = readSapServiceConnection(environment);
+  // A manual refresh always reads SAP. Only concurrent callers can join it.
+  // User-specific upload and draft states are loaded separately by the route.
+  return shareSnapshot(
+    { environment, company, key: OPEN_GRPO_SNAPSHOT_CACHE_KEY },
+    () => fetchSnapshot(db, environment, company),
+  );
+}
+
+async function fetchSnapshot(
+  db: Db,
+  environment: SapEnvironment,
+  company: string,
+): Promise<CachedOpenGrpoSnapshot> {
   const config = sapFieldConfig();
   const automatic = productionAutomaticIntake(environment);
-  const { company } = readSapServiceConnection(environment);
 
-  const snapshot = await withSapServiceLayer(async (client) => {
+  const snapshot = await withSapSnapshot(async (client) => {
     const rawRows: Record<string, unknown>[] = [];
     let cursor: number | null = null;
     const pageLimit = 100;
@@ -124,7 +139,8 @@ export async function refreshOpenGrpoSnapshot(
     const pdfDetails = readPdfs();
     const readAutomation = async () => {
       const states: Record<string, GrpoAutomaticStatus> = {};
-      if (!automatic) return { states, posted: {} as Record<string, GrpoSapDraftState> };
+      if (!automatic)
+        return { states, posted: {} as Record<string, GrpoSapDraftState> };
       const { pdfs, attachments } = await pdfDetails;
       const today = new Date(Date.now() + 330 * 60_000)
         .toISOString()
@@ -183,15 +199,14 @@ export async function refreshOpenGrpoSnapshot(
     };
 
     const [purchaseOrders, { pdfs }, drafts, automation] = await Promise.all([
-      poEntries.length
-        ? client.listPurchaseOrdersByEntries(poEntries, 40)
-        : [],
+      poEntries.length ? client.listPurchaseOrdersByEntries(poEntries, 40) : [],
       pdfDetails,
+      // A failed draft lookup must not turn into a cached "no draft" result.
       grpoExistingApDocuments(
         basic,
         config.invoiceRefField,
         client.listApDocumentsByVendorReferences,
-      ).catch(() => ({}) as Record<string, GrpoSapDraftState>),
+      ),
       readAutomation(),
     ]);
 

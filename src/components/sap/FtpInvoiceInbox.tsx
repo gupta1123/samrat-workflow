@@ -1,5 +1,7 @@
 "use client";
 
+import { usePageVisible } from "@/lib/use-page-visible";
+
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -29,7 +31,9 @@ const dateTime = new Intl.DateTimeFormat("en-IN", {
   timeZone: "Asia/Kolkata",
 });
 
-export function FtpInvoiceInbox() {
+export function FtpInvoiceInbox({ visible = true }: { visible?: boolean }) {
+  const pageVisible = usePageVisible();
+  const viewing = visible && pageVisible;
   const router = useRouter();
   const [data, setData] = useState<FtpInvoicePage | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +45,7 @@ export function FtpInvoiceInbox() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!viewing) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function read() {
@@ -76,10 +81,10 @@ export function FtpInvoiceInbox() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [page, refresh, search]);
+  }, [page, refresh, search, viewing]);
 
   useEffect(() => {
-    if (!pendingInvoice) return;
+    if (!viewing || !pendingInvoice) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let failedChecks = 0;
@@ -137,7 +142,7 @@ export function FtpInvoiceInbox() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [pendingInvoice, router]);
+  }, [pendingInvoice, router, viewing]);
 
   async function analyze(id: string) {
     setBusy(id);

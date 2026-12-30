@@ -8,23 +8,28 @@ let proxyUrl: string | null = null;
 let proxyCa: string | null = null;
 let proxyAgent: ProxyAgent | null = null;
 
+function createProxyAgent(proxy: StaticEgressProxy, connections?: number) {
+  return new ProxyAgent({
+    uri: proxy.url.href,
+    ...(connections ? { connections } : {}),
+    ...(proxy.custom
+      ? {
+          proxyTls: {
+            rejectUnauthorized: true,
+            ...(proxy.ca ? { ca: proxy.ca } : {}),
+          },
+        }
+      : {}),
+  });
+}
+
 function dispatcherFor(proxy: StaticEgressProxy): ProxyAgent {
   const url = proxy.url.href;
   if (!proxyAgent || proxyUrl !== url || proxyCa !== proxy.ca) {
     proxyAgent?.close().catch(() => undefined);
     proxyUrl = url;
     proxyCa = proxy.ca;
-    proxyAgent = new ProxyAgent({
-      uri: url,
-      ...(proxy.custom
-        ? {
-            proxyTls: {
-              rejectUnauthorized: true,
-              ...(proxy.ca ? { ca: proxy.ca } : {}),
-            },
-          }
-        : {}),
-    });
+    proxyAgent = createProxyAgent(proxy);
   }
   return proxyAgent;
 }
@@ -38,15 +43,34 @@ export function sapFetch(
   init: RequestInit = {},
 ): Promise<globalThis.Response> {
   const proxy = readStaticEgressProxy();
+  return send(input, init, proxy ? dispatcherFor(proxy) : undefined);
+}
+
+function send(input: string | URL, init: RequestInit, dispatcher?: ProxyAgent) {
   const proxyInit = {
     ...init,
-    ...(proxy ? { dispatcher: dispatcherFor(proxy) } : {}),
+    ...(dispatcher ? { dispatcher } : {}),
   } as unknown as Parameters<typeof undiciFetch>[1];
 
   return undiciFetch(
     input,
     proxyInit,
   ) as unknown as Promise<globalThis.Response>;
+}
+
+// Keep one tunnel for an entire read-only refresh. The normal shared pool
+// remains available for matching, file transfers and draft creation.
+export async function withSapReadConnection<T>(
+  run: (connection?: typeof sapFetch) => Promise<T>,
+) {
+  const proxy = readStaticEgressProxy();
+  if (!proxy) return run();
+  const agent = createProxyAgent(proxy, 1);
+  try {
+    return await run((input, init = {}) => send(input, init, agent));
+  } finally {
+    await agent.close().catch(() => undefined);
+  }
 }
 
 export function isSapStaticEgressConfigured(): boolean {

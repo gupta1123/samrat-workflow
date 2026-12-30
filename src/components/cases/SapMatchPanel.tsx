@@ -1,4 +1,6 @@
 "use client";
+
+import { usePageVisible } from "@/lib/use-page-visible";
 import {
   ShipFromField,
   useShipFrom,
@@ -165,7 +167,10 @@ export function SapMatchPanel({
   onReviewKindChange,
 }: {
   caseId: string;
-  quick?: QuickReviewControls & { footer: HTMLDivElement | null };
+  quick?: QuickReviewControls & {
+    footer: HTMLDivElement | null;
+    readPreview: typeof fetchSavedSapMatch;
+  };
   variant?: "full" | "sidebar";
   /** Shown beside Approve when the page already knows approval is not possible yet. */
   approvalBlockedReason?: string | null;
@@ -201,6 +206,7 @@ export function SapMatchPanel({
   matchFinished.current = onMatchFinished;
 
   const preview = !!quick;
+  const readPreview = quick?.readPreview ?? fetchSavedSapMatch;
   const shipFrom = useShipFrom(
     caseId,
     data,
@@ -232,7 +238,7 @@ export function SapMatchPanel({
       try {
         const response =
           preview && !refresh
-            ? await fetchSavedSapMatch(caseId)
+            ? await readPreview(caseId)
             : await fetchSapMatch(caseId, refresh);
         if (activeCase.current !== caseId || version !== requestVersion.current)
           return null;
@@ -277,7 +283,7 @@ export function SapMatchPanel({
           setLoading(false);
       }
     },
-    [caseId, preview],
+    [caseId, preview, readPreview],
   );
 
   useEffect(() => {
@@ -296,6 +302,7 @@ export function SapMatchPanel({
     };
   }, [load]);
 
+  const pageVisible = usePageVisible();
   const polling = needsSapMatchPolling(data) && !loadError;
   useEffect(() => {
     if (!data?.available) return onReviewKindChange?.("grpo");
@@ -308,7 +315,7 @@ export function SapMatchPanel({
     );
   }, [data, onReviewKindChange]);
   useEffect(() => {
-    if (!polling) return;
+    if (!polling || !pageVisible) return;
     return pollSapMatch(
       () => load(true),
       (error) =>
@@ -318,7 +325,7 @@ export function SapMatchPanel({
             : "Could not load the SAP match.",
         ),
     );
-  }, [polling, load]);
+  }, [polling, load, pageVisible]);
 
   async function act(action: SapMatchAction) {
     if (actionInFlight.current || (needsSapMatchPolling(data) && !loadError))

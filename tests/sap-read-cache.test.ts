@@ -1,12 +1,23 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { getGlobalDispatcher, MockAgent, setGlobalDispatcher } from "undici";
+import { withSapServiceLayer } from "../src/server/sap/service-layer";
+import {
+  readSeriesOptions,
+  warmInvoiceSeries,
+} from "../src/server/sap/invoice-series";
 import {
   clearSapReadCache,
   readSapCache,
+  SAP_SERIES_CACHE_TTL_MS,
+  sharedSapRead,
   writeSapCache,
 } from "../src/server/sap/read-cache";
-import { overlayLiveUploadsOnGrpoSnapshot } from "../src/server/sap/open-grpo-snapshot";
+import {
+  overlayLiveUploadsOnGrpoSnapshot,
+  refreshOpenGrpoSnapshot,
+} from "../src/server/sap/open-grpo-snapshot";
 import { downloadPrivateDocument } from "../src/lib/file-transfer-client";
 import {
   FILE_CHUNK_BYTES,
@@ -77,6 +88,275 @@ function mockCacheDb(options?: { throwMissingTable?: boolean }) {
     counts: () => ({ selectCalls, upsertCalls }),
   };
 }
+
+function snapshotSap(t: TestContext) {
+  const env = {
+    SAP_SL_TEST_BASE_URL: "https://sap.example.test/b1s/v1",
+    SAP_SL_TEST_COMPANY_DB: "SAMPLE",
+    SAP_SL_TEST_USERNAME: "tester",
+    SAP_SL_TEST_PASSWORD: "example",
+    SAP_READ_CACHE_ENABLE_IN_TEST: "true",
+    SAP_READ_CACHE_DISABLED: "false",
+    QUOTAGUARDSTATIC_URL: "",
+    STATIC_EGRESS_PROXY_URL: "",
+  };
+  const previous = Object.fromEntries(
+    Object.keys(env).map((key) => [key, process.env[key]]),
+  );
+  Object.assign(process.env, env);
+  clearSapReadCache();
+  const previousDispatcher = getGlobalDispatcher();
+  const agent = new MockAgent();
+  agent.disableNetConnect();
+  setGlobalDispatcher(agent);
+  t.after(async () => {
+    setGlobalDispatcher(previousDispatcher);
+    await agent.close();
+    clearSapReadCache();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const sap = agent.get("https://sap.example.test");
+  const state = { logins: 0, catalogFails: false, draftFails: false };
+  sap
+    .intercept({ path: "/b1s/v1/Login", method: "POST" })
+    .reply(() => {
+      state.logins++;
+      return { statusCode: 200, data: JSON.stringify({ SessionId: "demo" }) };
+    })
+    .persist();
+  sap
+    .intercept({ path: "/b1s/v1/Logout", method: "POST" })
+    .reply(200, {})
+    .persist();
+  sap
+    .intercept({
+      path: "/b1s/v1/SeriesService_GetDocumentSeries",
+      method: "POST",
+    })
+    .reply(() => ({
+      statusCode: state.catalogFails ? 503 : 200,
+      data: JSON.stringify({
+        value: [
+          {
+            Series: 1,
+            Name: "TGPIN26",
+            DocumentSubType: "GA",
+            PeriodIndicator: "FY",
+          },
+        ],
+      }),
+    }))
+    .persist();
+  sap
+    .intercept({ path: "/b1s/v1/CompanyService_GetPeriods", method: "POST" })
+    .reply(200, { value: [{ AbsoluteEntry: 1 }] })
+    .persist();
+  sap
+    .intercept({
+      path: "/b1s/v1/CompanyService_GetFinancePeriods",
+      method: "POST",
+    })
+    .reply(200, {
+      value: [
+        {
+          PeriodIndicator: "FY",
+          PostingDateFrom: "2026-04-01",
+          PostingDateTo: "2027-03-31",
+          PeriodStatus: "ltUnlocked",
+        },
+      ],
+    })
+    .persist();
+  sap
+    .intercept({ path: /\/PurchaseDeliveryNotes\?/, method: "GET" })
+    .reply((opts) => {
+      const skip = Number(
+        new URL(opts.path, "https://sap.example.test").searchParams.get(
+          "$skip",
+        ),
+      );
+      return {
+        statusCode: 200,
+        data: JSON.stringify({
+          value: skip
+            ? []
+            : [
+                {
+                  DocEntry: 5,
+                  DocNum: 105,
+                  CardCode: "BP",
+                  NumAtCard: "INV",
+                  DocumentLines: [],
+                },
+              ],
+        }),
+      };
+    })
+    .persist();
+  sap
+    .intercept({ path: /\/Drafts\?/, method: "GET" })
+    .reply(() => ({
+      statusCode: state.draftFails ? 503 : 200,
+      data: JSON.stringify({ value: [] }),
+    }))
+    .persist();
+  sap
+    .intercept({ path: /\/UserFieldsMD\?/, method: "GET" })
+    .reply(200, { value: [] })
+    .persist();
+  return state;
+}
+
+test("series warm-up renews early, shares catalog reads, and filters for each posting date", async (t) => {
+  const sap = snapshotSap(t);
+  const { db, rows } = mockCacheDb();
+  const options = (date: string, fresh = false) =>
+    readSeriesOptions(
+      db,
+      "test",
+      "SAMPLE",
+      date,
+      { kind: "PO", docEntry: 2 },
+      fresh,
+    );
+  await Promise.all([
+    warmInvoiceSeries(db, "test"),
+    warmInvoiceSeries(db, "test"),
+  ]);
+  assert.equal(sap.logins, 1);
+  clearSapReadCache(); // A separate web process sees the worker's database entry.
+  await warmInvoiceSeries(db, "test");
+  assert.equal((await options("2026-12-30"))[0].value, "1");
+  assert.deepEqual(await options("2027-04-01"), []);
+  assert.equal(sap.logins, 1);
+  const cached = rows.get("test:SAMPLE:series:ap-config:v1")!;
+  cached.expires_at = new Date(Date.now() + 5 * 60_000).toISOString();
+  cached.fetched_at = new Date(
+    Date.parse(cached.expires_at) - SAP_SERIES_CACHE_TTL_MS,
+  ).toISOString();
+  clearSapReadCache();
+  sap.catalogFails = true;
+  await assert.rejects(warmInvoiceSeries(db, "test"));
+  assert.equal((await options("2026-12-30"))[0].value, "1");
+  assert.equal(rows.get(cached.cache_key), cached);
+  sap.catalogFails = false;
+  await warmInvoiceSeries(db, "test");
+  assert.notEqual(rows.get(cached.cache_key), cached);
+  assert.equal(sap.logins, 3);
+  await options("2026-12-30", true);
+  assert.equal(sap.logins, 4);
+});
+
+test("a failed shared write does not stop the worker publishing on its next run", async (t) => {
+  const sap = snapshotSap(t);
+  const missing = mockCacheDb({ throwMissingTable: true });
+  await warmInvoiceSeries(missing.db, "test");
+  const recovered = mockCacheDb();
+  await warmInvoiceSeries(recovered.db, "test");
+  assert.equal(recovered.rows.size, 1);
+  assert.equal(sap.logins, 2);
+});
+
+test("a snapshot retries incomplete or temporarily failed reads once, without repeating a sign-in or permission error", async (t) => {
+  const sap = snapshotSap(t);
+  const calls: string[] = [];
+  let denied = false;
+  const readConnection = async (url: string | URL) => {
+    const part = new URL(url).pathname.split("/").at(-1)!;
+    calls.push(part);
+    if (part === "Login") return Response.json({ SessionId: "mock" });
+    if (part === "Logout") return Response.json({});
+    if (part === "Drafts")
+      return Response.json({}, { status: denied ? 403 : 200 });
+    return Response.json({}, { status: 503 });
+  };
+  await withSapServiceLayer(
+    async (client) => {
+      const drafts = () =>
+        client.listApDocumentsByVendorReferences(
+          [{ cardCode: "BP", invoice: "INV" }],
+          "draft",
+        );
+      const [rows, catalog] = await Promise.all([
+        drafts(),
+        client.getGstApSeriesCatalog(),
+      ]);
+      assert.deepEqual(rows, []);
+      assert.equal(catalog.series.length, 1);
+      assert.equal(catalog.periods.length, 1);
+      denied = true;
+      await assert.rejects(drafts(), /403/);
+    },
+    "test",
+    { readConnection },
+  );
+  assert.equal(sap.logins, 0);
+  assert.equal(calls.filter((c) => c === "Login").length, 1);
+  assert.equal(calls.filter((c) => c === "Drafts").length, 2);
+  assert.equal(calls.at(-1), "Logout");
+});
+
+test("series preview falls back to SAP after expiry even if the shared cache is down", async (t) => {
+  const sap = snapshotSap(t);
+  const { db } = mockCacheDb({ throwMissingTable: true });
+  const query = () =>
+    readSeriesOptions(
+      db,
+      "test",
+      "SAMPLE",
+      "2026-12-30",
+      { kind: "GRPO", docEntry: 5 },
+      false,
+    );
+  const [a, b] = await Promise.all([query(), query()]);
+  assert.deepEqual(a, b);
+  assert.equal(a.length, 1);
+  assert.equal(sap.logins, 1);
+  clearSapReadCache();
+  await query();
+  assert.equal(sap.logins, 2);
+});
+
+test("concurrent receipt refreshes share a live read, never cache a failed draft check and retry on demand", async (t) => {
+  const sap = snapshotSap(t);
+  const { db, rows } = mockCacheDb();
+  const refresh = () => refreshOpenGrpoSnapshot(db, "test");
+  const [a, b] = await Promise.all([refresh(), refresh()]);
+  assert.equal(sap.logins, 1);
+  assert.equal(a.records.length, 1);
+  assert.deepEqual(a, b);
+  const key = "test:SAMPLE:open-grpos:all:v1";
+  const snapshot = rows.get(key);
+  assert.ok(snapshot);
+  sap.draftFails = true;
+  await assert.rejects(refresh());
+  assert.equal(rows.get(key), snapshot);
+  sap.draftFails = false;
+  await refresh();
+  assert.equal(sap.logins, 3);
+  assert.notEqual(rows.get(key), snapshot);
+});
+
+test("SAP requests in flight never cross companies, environments or sources", async () => {
+  const join = sharedSapRead<number>();
+  const scope = { company: "A", environment: "live" as const, key: "PO" };
+  let calls = 0;
+  const read = async () => ++calls;
+  assert.deepEqual(
+    await Promise.all([
+      join(scope, read),
+      join(scope, read),
+      join({ ...scope, company: "B" }, read),
+      join({ ...scope, environment: "test" }, read),
+      join({ ...scope, key: "GRPO" }, read),
+    ]),
+    [1, 1, 2, 3, 4],
+  );
+  assert.equal(await join(scope, read), 5);
+});
 
 test("sap_read_cache serves L1 hits, falls back to Postgres L2, respects TTL, and isolates companies", async () => {
   const previous = process.env.SAP_READ_CACHE_ENABLE_IN_TEST;

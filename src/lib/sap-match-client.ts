@@ -1,5 +1,6 @@
 "use client";
 
+import { rememberRead } from "./recent-reads";
 import { apiFetch } from "@/lib/api-client";
 import type { PostedSapDetails } from "./sap-posted-details";
 import type { DraftFieldChoices, DraftHeaderPreview } from "./sap-draft-fields";
@@ -105,10 +106,11 @@ export function invalidateSapMatchCache(caseId: string) {
 
 export async function fetchSavedSapMatch(
   caseId: string,
+  signal?: AbortSignal,
 ): Promise<SapMatchResponse> {
   const response = await apiFetch(
     `/api/cases/${encodeURIComponent(caseId)}/sap-match?preview=1`,
-    { cache: "no-store" },
+    { cache: "no-store", signal },
   );
   const body = await readJson(response);
   if (!response.ok)
@@ -142,25 +144,27 @@ export async function fetchSapMatch(
     const body = await readJson(response);
     if (!response.ok)
       throw new Error(errorText(body, "Could not load the SAP match."));
-    const parsed = body as unknown as SapMatchResponse;
-    if (isCacheableSapMatch(parsed)) {
-      sapMatchCache.set(caseId, {
-        value: parsed,
-        expiresAt: Date.now() + SAP_MATCH_CACHE_TTL_MS,
-      });
-    } else {
-      sapMatchCache.delete(caseId);
-    }
-    return parsed;
-  })().finally(() => {
-    if (pendingSapMatchRequests.get(caseId) === request) {
-      pendingSapMatchRequests.delete(caseId);
-    }
-  });
+    return body as unknown as SapMatchResponse;
+  })()
+    .then((parsed) => {
+      if (pendingSapMatchRequests.get(caseId) !== request) return parsed;
+      if (isCacheableSapMatch(parsed)) {
+        rememberRead(sapMatchCache, caseId, {
+          value: parsed,
+          expiresAt: Date.now() + SAP_MATCH_CACHE_TTL_MS,
+        });
+      } else {
+        sapMatchCache.delete(caseId);
+      }
+      return parsed;
+    })
+    .finally(() => {
+      if (pendingSapMatchRequests.get(caseId) === request) {
+        pendingSapMatchRequests.delete(caseId);
+      }
+    });
 
-  if (!refresh) {
-    pendingSapMatchRequests.set(caseId, request);
-  }
+  pendingSapMatchRequests.set(caseId, request);
   return request;
 }
 
@@ -226,17 +230,21 @@ export async function fetchDraftHeaderPreview(
     const body = await readJson(response);
     if (!response.ok || !body.preview)
       throw new Error(errorText(body, "Could not load the draft fields."));
-    const preview = body.preview as DraftHeaderPreview;
-    draftPreviewCache.set(key, {
-      value: preview,
-      expiresAt: Date.now() + DRAFT_PREVIEW_CACHE_TTL_MS,
+    return body.preview as DraftHeaderPreview;
+  })()
+    .then((preview) => {
+      if (pendingDraftPreviewRequests.get(key) !== request) return preview;
+      rememberRead(draftPreviewCache, key, {
+        value: preview,
+        expiresAt: Date.now() + DRAFT_PREVIEW_CACHE_TTL_MS,
+      });
+      return preview;
+    })
+    .finally(() => {
+      if (pendingDraftPreviewRequests.get(key) === request) {
+        pendingDraftPreviewRequests.delete(key);
+      }
     });
-    return preview;
-  })().finally(() => {
-    if (pendingDraftPreviewRequests.get(key) === request) {
-      pendingDraftPreviewRequests.delete(key);
-    }
-  });
 
   pendingDraftPreviewRequests.set(key, request);
   return request;
@@ -278,10 +286,11 @@ export type SapItemChoice = {
 export async function searchSapItems(
   caseId: string,
   query: string,
+  signal?: AbortSignal,
 ): Promise<SapItemChoice[]> {
   const response = await apiFetch(
     `/api/cases/${encodeURIComponent(caseId)}/sap-match/items?q=${encodeURIComponent(query)}`,
-    { cache: "no-store" },
+    { cache: "no-store", signal },
   );
   const body = await readJson(response);
   if (!response.ok)
@@ -319,10 +328,11 @@ export type SapVendorChoice = { cardCode: string; cardName: string };
 export async function searchSapVendors(
   caseId: string,
   query: string,
+  signal?: AbortSignal,
 ): Promise<SapVendorChoice[]> {
   const response = await apiFetch(
     `/api/cases/${encodeURIComponent(caseId)}/sap-match/vendors?q=${encodeURIComponent(query)}`,
-    { cache: "no-store" },
+    { cache: "no-store", signal },
   );
   const body = await readJson(response);
   if (!response.ok)

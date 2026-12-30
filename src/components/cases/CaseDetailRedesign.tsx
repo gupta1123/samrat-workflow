@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { returnToCaseList } from "@/lib/case-list-navigation";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import {
   Activity,
@@ -235,7 +236,13 @@ export function CaseDetailRedesign({
     <div className={styles.redesignPage}>
       <header className={styles.compactHeader}>
         <div className={styles.compactHeaderLeft}>
-          <Link href="/cases" className={styles.compactBack} aria-label="Back to cases" title="Back to All Cases">
+          <Link
+            href="/cases"
+            onNavigate={returnToCaseList}
+            className={styles.compactBack}
+            aria-label="Back to cases"
+            title="Back to All Cases"
+          >
             <ArrowLeft />
           </Link>
           <div className={styles.compactInfo}>

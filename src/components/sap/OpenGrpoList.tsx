@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { usePageVisible } from "@/lib/use-page-visible";
+
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type {
@@ -119,30 +121,49 @@ function referencesOf(record: SapInspectorRecord) {
   };
 }
 
-function matchesSearch(record: SapInspectorRecord, search: string) {
-  if (!search) return true;
-  const documentSearch = search.replace(/^0+(?=\d)/, "");
-  if (record.docNumber === documentSearch || record.docEntry === documentSearch)
-    return true;
-  const refs = referencesOf(record);
-  const truckSearch = search.replace(/[\s-]/g, "");
+// Index only receipts that are searched. Refresh returns new record objects,
+// so changed SAP data never reuses terms from the previous response.
+const searchIndex = new WeakMap<
+  SapInspectorRecord,
+  { trucks: string[]; terms: string[] }
+>();
+function matchesSearch(
+  record: SapInspectorRecord,
+  search: string,
+  documentSearch: string,
+  truckSearch: string,
+) {
   if (
-    truckSearch &&
-    refs.truck.some((truck) => truck.toLowerCase().includes(truckSearch))
+    !search ||
+    record.docNumber === documentSearch ||
+    record.docEntry === documentSearch
   )
     return true;
-  return [
-    record.vendorName,
-    record.vendorCode,
-    record.vendorReference,
-    record.comments,
-    ...refs.po,
-    ...(record.poReferences ?? []),
-    ...record.lines.flatMap((l) => [l.itemCode, l.description]),
-    ...refs.invoice,
-    ...refs.eWayBill,
-    ...refs.lorryReceipt,
-  ].some((value) => value?.toLowerCase().includes(search));
+  let index = searchIndex.get(record);
+  if (!index) {
+    const refs = referencesOf(record);
+    index = {
+      trucks: refs.truck.map((value) => value.toLowerCase()),
+      terms: [
+        record.vendorName,
+        record.vendorCode,
+        record.vendorReference,
+        record.comments,
+        ...refs.po,
+        ...(record.poReferences ?? []),
+        ...record.lines.flatMap((l) => [l.itemCode, l.description]),
+        ...refs.invoice,
+        ...refs.eWayBill,
+        ...refs.lorryReceipt,
+      ].map((value) => value?.toLowerCase() ?? ""),
+    };
+    searchIndex.set(record, index);
+  }
+  return (
+    (!!truckSearch &&
+      index.trucks.some((truck) => truck.includes(truckSearch))) ||
+    index.terms.some((value) => value.includes(search))
+  );
 }
 
 const HEAD =
@@ -251,7 +272,7 @@ function MoreInfo({ record }: { record: SapInspectorRecord }) {
   );
 }
 
-function GrpoRows({
+const GrpoRows = memo(function GrpoRows({
   record,
   upload,
   pdf,
@@ -270,9 +291,13 @@ function GrpoRows({
   automaticStatus?: GrpoAutomaticStatus;
   busy: boolean;
   progress: string | null;
-  onImport: () => void;
-  onRetry: () => void;
-  onDelete: () => void;
+  onImport: (entry: string) => void;
+  onRetry: (entry: string, caseId: string) => void;
+  onDelete: (selection: {
+    entry: string;
+    caseId: string;
+    number: string;
+  }) => void;
 }) {
   const [open, setOpen] = useState(false);
   const refs = referencesOf(record);
@@ -371,7 +396,9 @@ function GrpoRows({
                       variant="outline"
                       size="sm"
                       disabled={busy}
-                      onClick={onRetry}
+                      onClick={() =>
+                        onRetry(String(record.docEntry), upload.caseId)
+                      }
                     >
                       {upload.status === "failed"
                         ? "Retry analysis"
@@ -402,7 +429,14 @@ function GrpoRows({
                           variant="ghost"
                           className="justify-start text-rose-700 w-full px-2"
                           disabled={busy || upload.status === "processing"}
-                          onClick={onDelete}
+                          onClick={() =>
+                            onDelete({
+                              entry: String(record.docEntry),
+                              caseId: upload.caseId,
+                              number:
+                                record.docNumber ?? String(record.docEntry),
+                            })
+                          }
                         >
                           <Trash2 className="size-4" />
                           Delete case
@@ -419,7 +453,7 @@ function GrpoRows({
                 disabled={busy}
                 variant="outline"
                 size="sm"
-                onClick={onImport}
+                onClick={() => onImport(String(record.docEntry))}
               >
                 {progress ?? "Download & analyze"}
               </Button>
@@ -438,7 +472,7 @@ function GrpoRows({
       )}
     </tbody>
   );
-}
+});
 
 function SkeletonRows() {
   return (
@@ -480,9 +514,9 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
     number: string;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const refreshReceipts = () => {
+  const refreshReceipts = useCallback(() => {
     setRequest({ force: true });
-  };
+  }, []);
   const deleteReceiptCase = async () => {
     if (!pendingDelete || deleting || busyEntry) return;
     setDeleting(true);
@@ -507,52 +541,58 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
       setBusyEntry(null);
     }
   };
-  const changeTab = (next: typeof tab) => {
+  const changeTab = useCallback((next: typeof tab) => {
     setTab(next);
     setGroup("all");
     setPage(0);
-  };
-  const importReceipt = async (entry: string) => {
-    if (busyEntry) return;
-    setBusyEntry(entry);
-    setActionError(null);
-    setActionCase(null);
-    try {
-      const result = await importGrpoAndAnalyze(entry, setProgress);
-      invalidateOpenReceiptCache();
-      router.replace(`/cases/${result.caseId}`);
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : "SAP import failed.",
-      );
-      if (error instanceof GrpoAnalysisStartError) {
+  }, []);
+  const importReceipt = useCallback(
+    async (entry: string) => {
+      if (busyEntry) return;
+      setBusyEntry(entry);
+      setActionError(null);
+      setActionCase(null);
+      try {
+        const result = await importGrpoAndAnalyze(entry, setProgress);
         invalidateOpenReceiptCache();
-        setData(null);
-        setActionCase(error.caseId);
-        changeTab("yes");
-        refreshReceipts();
+        router.replace(`/cases/${result.caseId}`);
+      } catch (error) {
+        setActionError(
+          error instanceof Error ? error.message : "SAP import failed.",
+        );
+        if (error instanceof GrpoAnalysisStartError) {
+          invalidateOpenReceiptCache();
+          setData(null);
+          setActionCase(error.caseId);
+          changeTab("yes");
+          refreshReceipts();
+        }
+      } finally {
+        setBusyEntry(null);
+        setProgress(null);
       }
-    } finally {
-      setBusyEntry(null);
-      setProgress(null);
-    }
-  };
-  const retryAnalysis = async (entry: string, caseId: string) => {
-    if (busyEntry) return;
-    setBusyEntry(entry);
-    setActionError(null);
-    try {
-      await enqueueCaseAnalysis(caseId, {});
-      invalidateOpenReceiptCache();
-      router.replace(`/cases/${caseId}`);
-    } catch (error) {
-      setActionError(
-        error instanceof Error ? error.message : "Analysis could not start.",
-      );
-    } finally {
-      setBusyEntry(null);
-    }
-  };
+    },
+    [busyEntry, router, changeTab, refreshReceipts],
+  );
+  const retryAnalysis = useCallback(
+    async (entry: string, caseId: string) => {
+      if (busyEntry) return;
+      setBusyEntry(entry);
+      setActionError(null);
+      try {
+        await enqueueCaseAnalysis(caseId, {});
+        invalidateOpenReceiptCache();
+        router.replace(`/cases/${caseId}`);
+      } catch (error) {
+        setActionError(
+          error instanceof Error ? error.message : "Analysis could not start.",
+        );
+      } finally {
+        setBusyEntry(null);
+      }
+    },
+    [busyEntry, router],
+  );
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -614,6 +654,8 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
   const initialLoading = loading && !data;
   const search = text.trim().toLowerCase();
   const { stillOpen, counts } = useMemo(() => {
+    const documentSearch = search.replace(/^0+(?=\d)/, "");
+    const truckSearch = search.replace(/[\s-]/g, "");
     const counts = {
       all: 0,
       ready: 0,
@@ -634,7 +676,7 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
           !record.lines.some(
             (line) => isOpen(line) || line.openQuantity === null,
           ) ||
-          !matchesSearch(record, search)
+          !matchesSearch(record, search, documentSearch, truckSearch)
         )
           return false;
         const status = receiptStatus(
@@ -657,8 +699,9 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
     [stillOpen, firstRow],
   );
 
+  const pageVisible = usePageVisible();
   useEffect(() => {
-    if (!visible || !data || tab === "no" || loading) return;
+    if (!pageVisible || !visible || !data || tab === "no" || loading) return;
     const caseIds = new Set(
       visibleReceipts.flatMap((receipt) => {
         const upload = data.uploads[String(receipt.docEntry)];
@@ -668,13 +711,20 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
     if (!caseIds.size) return;
 
     let active = true;
+    const controller = new AbortController();
     const poll = async () => {
-      const results = await Promise.allSettled(
-        [...caseIds].map(async (caseId) => {
-          const { caseStatus } = await fetchCaseAnalysisStatus(caseId);
-          return [caseId, caseStatus] as const;
-        }),
-      );
+      // Limit simultaneous status checks even when a whole page is processing.
+      const ids = [...caseIds];
+      const results = [];
+      for (let i = 0; active && i < ids.length; i += 4) {
+        const batch = await Promise.allSettled(
+          ids.slice(i, i + 4).map(async (caseId) => {
+            const { caseStatus } = await fetchCaseAnalysisStatus(caseId, controller.signal);
+            return [caseId, caseStatus] as const;
+          }),
+        );
+        results.push(...batch);
+      }
       if (!active) return;
       const changed = new Map(
         results.flatMap((result) =>
@@ -701,13 +751,14 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
     let timer = setTimeout(poll, 15000);
     return () => {
       active = false;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [data, tab, loading, visibleReceipts, visible]);
+  }, [data, tab, loading, visibleReceipts, visible, pageVisible]);
 
-  return (
-    <QuickViewProvider
-      items={stillOpen.flatMap((record) => {
+  const quickItems = useMemo(
+    () =>
+      stillOpen.flatMap((record) => {
         const upload = displayed?.uploads[String(record.docEntry)];
         return upload &&
           !upload.deleted &&
@@ -723,7 +774,13 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
               },
             ]
           : [];
-      })}
+      }),
+    [displayed, stillOpen],
+  );
+
+  return (
+    <QuickViewProvider
+      items={quickItems}
       onChanged={() => {
         invalidateOpenReceiptCache();
         setRequest({ force: false });
@@ -927,24 +984,9 @@ export function OpenGrpoList({ visible = true }: { visible?: boolean }) {
                   }
                   busy={busyEntry !== null || loading || !!error}
                   progress={busyEntry === record.docEntry ? progress : null}
-                  onImport={() => void importReceipt(String(record.docEntry))}
-                  onRetry={() => {
-                    const upload = displayed?.uploads[String(record.docEntry)];
-                    if (upload)
-                      void retryAnalysis(
-                        String(record.docEntry),
-                        upload.caseId,
-                      );
-                  }}
-                  onDelete={() => {
-                    const upload = displayed?.uploads[String(record.docEntry)];
-                    if (upload)
-                      setPendingDelete({
-                        entry: String(record.docEntry),
-                        caseId: upload.caseId,
-                        number: record.docNumber ?? String(record.docEntry),
-                      });
-                  }}
+                  onImport={importReceipt}
+                  onRetry={retryAnalysis}
+                  onDelete={setPendingDelete}
                 />
               ))
             )}
